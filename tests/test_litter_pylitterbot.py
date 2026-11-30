@@ -138,8 +138,9 @@ class StubAccount:
         self.session = SimpleNamespace(tokens=dict(SAVED))
 
     async def connect(
-        self, username=None, password=None, load_robots=False, load_pets=False, **_
+        self, username=None, password=None, load_robots=False, load_pets=False, **extra
     ):
+        self.connect_kwargs = extra
         self.connected_with = (username, password, load_robots, load_pets)
         if self.hang:
             await asyncio.Event().wait()
@@ -165,6 +166,49 @@ def link(account=None, timeout=0.2):
         return acct
 
     return PylitterbotLink(account_factory=factory, timeout=timeout), acct
+
+
+def test_only_litter_robot_5_is_fetched():
+    from pylitterbot.robot.litterrobot5 import LitterRobot5 as Real
+
+    lk, acct = link()
+    run(lk.start(SAVED))
+    assert acct.connect_kwargs["robot_types"] == [Real]
+    run(lk.sign_in(EMAIL, PASSWORD))
+    assert acct.connect_kwargs["robot_types"] == [Real]
+
+
+def test_library_loggers_never_reach_the_log(caplog):
+    """pylitterbot logs raw URLs, serials and error text at ERROR. None of it may
+    reach our log, on a refused command or a failed sign-in."""
+    caplog.set_level(logging.DEBUG)
+    noisy = "https://whisker.invalid/robots/SERIAL-1234/commands"
+
+    async def refuse():
+        logging.getLogger("pylitterbot.robot.litterrobot5").error(
+            "Command %s failed: %s", "x", noisy
+        )
+        logging.getLogger("botocore.credentials").warning("cred %s", noisy)
+        return False
+
+    lk, acct = link()
+    acct.robots[0].results["start_cleaning"] = refuse
+    run(lk.start(SAVED))
+    with pytest.raises(LitterError):
+        run(lk.command("clean", None))
+
+    class Loud(Exception):
+        pass
+
+    async def failing_connect(**_):
+        logging.getLogger("pylitterbot.account").error("Unable to login: %s", noisy)
+        logging.getLogger("pycognito").error("bad: %s", noisy)
+        raise Loud(noisy)
+
+    acct.connect = failing_connect
+    with pytest.raises(LitterError):
+        run(lk.sign_in(EMAIL, PASSWORD))
+    assert "SERIAL-1234" not in caplog.text and "whisker.invalid" not in caplog.text
 
 
 def test_start_loads_robot_and_reports_it():

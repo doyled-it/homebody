@@ -29,6 +29,13 @@ from homebody.litter_link import (
 
 log = logging.getLogger(__name__)
 
+# These libraries log raw exception text, request URLs (with the robot serial)
+# and payload data at ERROR. None of it belongs in the hub log, so they are
+# silenced here; this module logs what matters by exception type only.
+_QUIET_LOGGERS = ("pylitterbot", "pycognito", "botocore", "boto3", "urllib3")
+for _name in _QUIET_LOGGERS:
+    logging.getLogger(_name).setLevel(logging.CRITICAL)
+
 CALL_TIMEOUT = 20.0
 ACTIVITY_LIMIT = 100
 WEIGHT_LIMIT = 50
@@ -42,10 +49,19 @@ _UNREACHABLE = "Whisker could not be reached."
 AccountFactory = Callable[[Tokens | None, Callable[[Any], None]], Any]
 
 
+def _robot_types() -> list[type]:
+    """Only the Litter-Robot 5 is fetched; other robot types are never asked for."""
+    from pylitterbot.robot.litterrobot5 import LitterRobot5
+
+    return [LitterRobot5]
+
+
 def _default_factory(token: Tokens | None, callback: Callable[[Any], None]) -> Any:
     from pylitterbot import Account
 
-    return Account(token=token, token_update_callback=callback)
+    return Account(
+        token=token, token_update_callback=callback, robot_types=_robot_types()
+    )
 
 
 def translate(error: BaseException) -> LitterError:
@@ -127,7 +143,11 @@ class PylitterbotLink:
         account = self._factory(tokens, self._tokens_changed)
         self._account = account
         try:
-            await self._bounded(account.connect(load_robots=True, load_pets=True))
+            await self._bounded(
+                account.connect(
+                    load_robots=True, load_pets=True, robot_types=_robot_types()
+                )
+            )
         except LitterError:
             await self.close()
             raise
@@ -140,7 +160,11 @@ class PylitterbotLink:
         try:
             await self._bounded(
                 account.connect(
-                    username=email, password=password, load_robots=True, load_pets=True
+                    username=email,
+                    password=password,
+                    load_robots=True,
+                    load_pets=True,
+                    robot_types=_robot_types(),
                 )
             )
         except LitterError:
