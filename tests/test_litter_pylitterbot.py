@@ -258,7 +258,7 @@ def test_start_loads_robot_and_reports_it():
     lk, acct = link()
     assert run(lk.start(SAVED)) is True
     assert acct.token == SAVED
-    assert acct.connected_with[2:] == (True, True)
+    assert acct.connected_with[2:] == (True, False)  # pets load on their own call
 
 
 def test_start_false_when_no_litter_robot_5(caplog):
@@ -301,7 +301,7 @@ def test_sign_in_returns_tokens_without_firing_the_hook_then_refreshes_do():
     lk.on_tokens = got.append
     tokens = run(lk.sign_in(EMAIL, PASSWORD))
     assert tokens == SAVED and got == []  # the service saves what sign_in returns
-    assert acct.connected_with == (EMAIL, PASSWORD, True, True)
+    assert acct.connected_with == (EMAIL, PASSWORD, True, False)
     acct.callback(dict(SAVED))  # a later refresh
     assert got == [SAVED]
 
@@ -448,6 +448,41 @@ def test_other_errors_are_a_502_that_keeps_tokens():
     with pytest.raises(LitterError) as info:
         run(lk.refresh_robot())
     assert not isinstance(info.value, SignInRejected) and info.value.status == 502
+    assert acct.session.forced == 0
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_an_auth_status_from_the_pets_call_is_a_soft_failure(status, caplog):
+    """The pet-profile host is another service. Keep the old pets, never reject,
+    never force a token refresh, and log the type once."""
+    caplog.set_level(logging.INFO)
+    lk, acct = link()
+    run(lk.start(SAVED))
+    first = run(lk.refresh_pets())
+    assert [p.id for p in first] == ["p1"]
+
+    async def denied():
+        raise wrapped(http(status))
+
+    acct.load_pets = denied
+    for _ in range(3):
+        assert [p.id for p in run(lk.refresh_pets())] == ["p1"]
+    assert acct.session.forced == 0
+    assert sum("pets unavailable" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_an_auth_status_from_the_activity_call_is_a_soft_failure(status):
+    lk, acct = link()
+    run(lk.start(SAVED))
+    first = run(lk.activity())
+    assert first
+
+    async def denied(limit=None, **_):
+        raise http(status)
+
+    acct.robots[0].get_activities = denied
+    assert run(lk.activity()) == first
     assert acct.session.forced == 0
 
 

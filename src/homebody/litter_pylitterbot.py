@@ -159,6 +159,11 @@ class PylitterbotLink:
         # True while sign_in runs: the library fires its token event on login,
         # before the robots load, and a sign-in that then fails must save nothing.
         self._signing_in = False
+        # The last good pets and activity, kept when their (separate) services
+        # answer 401 or 403, and which of them is currently failing that way.
+        self._pets_cache: list[PetRead] = []
+        self._activity_cache: list[ActivityRead] = []
+        self._soft_down: set[str] = set()
         self.on_tokens: Callable[[Tokens], None] = lambda _t: None
 
     # session
@@ -220,7 +225,7 @@ class PylitterbotLink:
         try:
             await self._guarded(
                 lambda: account.connect(
-                    load_robots=True, load_pets=True, robot_types=_robot_types()
+                    load_robots=True, load_pets=False, robot_types=_robot_types()
                 )
             )
         except LitterError:
@@ -239,7 +244,7 @@ class PylitterbotLink:
                     username=email,
                     password=password,
                     load_robots=True,
-                    load_pets=True,
+                    load_pets=False,
                     robot_types=_robot_types(),
                 ),
                 signing_in=True,
@@ -259,6 +264,8 @@ class PylitterbotLink:
     async def close(self) -> None:
         account, self._account, self._robot = self._account, None, None
         self._generation += 1
+        self._pets_cache, self._activity_cache = [], []
+        self._soft_down.clear()
         if account is None:
             return
         try:
@@ -341,7 +348,13 @@ class PylitterbotLink:
     async def refresh_pets(self) -> list[PetRead]:
         if self._account is None:
             return []
-        await self._guarded(self._account.load_pets)
+        # Pets come from another host. A 401 or 403 there is not a lapsed sign-in:
+        # keep the old pets and say so once, never reject or force a refresh.
+        try:
+            await self._bounded(self._account.load_pets())
+        except _AuthStatus as error:
+            return self._soft("pets", error, self._pets_cache)
+        self._soft_down.discard("pets")
         out: list[PetRead] = []
         for pet in self._account.pets:
             readings: tuple[WeightReading, ...] = ()
@@ -365,13 +378,24 @@ class PylitterbotLink:
                     None if last is None else float(last),
                 )
             )
-        return out
+        self._pets_cache = out
+        return list(out)
+
+    def _soft(self, name: str, error: BaseException, cached: list[Any]) -> list[Any]:
+        if name not in self._soft_down:
+            self._soft_down.add(name)
+            log.warning("litter %s unavailable: %s", name, type(error).__name__)
+        return list(cached)
 
     async def activity(self) -> list[ActivityRead]:
         if self._robot is None:
             return []
         robot = self._robot
-        raw = await self._guarded(lambda: robot.get_activities(limit=ACTIVITY_LIMIT))
+        try:
+            raw = await self._bounded(robot.get_activities(limit=ACTIVITY_LIMIT))
+        except _AuthStatus as error:
+            return self._soft("activity", error, self._activity_cache)
+        self._soft_down.discard("activity")
         out: list[ActivityRead] = []
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
@@ -392,7 +416,8 @@ class PylitterbotLink:
                     else None,
                 )
             )
-        return out
+        self._activity_cache = out
+        return list(out)
 
     # controls
 

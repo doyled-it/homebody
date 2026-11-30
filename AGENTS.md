@@ -293,7 +293,10 @@ or any other failure is a 502 with backoff and the tokens stay. A sign-in saves
 nothing until it completes (the library fires its token event on login, before the
 robots load), and a late token save from a session that was signed out or closed
 is dropped (a generation number in the adapter and in the service; a poll that
-started under an older session discards its results).
+started under an older session discards its results). A 401 or 403 from the pets or activity calls (other
+hosts than the robot API) is soft: the old pets or activity stay, one line with the
+exception type is logged per state change, and tokens are never cleared; pets are
+loaded by their own call, not at sign-in, so they cannot make a sign-in fail.
 
 Polling: the robot and the activity feed every 30 s, the pet profiles every 15
 minutes. A failure backs off through 30 s, 60 s, 120 s, 300 s (then stays at 300
