@@ -602,6 +602,43 @@ def test_command_calls_the_right_method(name, value, call):
     assert acct.robots[0].calls[-1] == call
 
 
+def _days(flags):
+    return SimpleNamespace(
+        days=[
+            SimpleNamespace(
+                day=SimpleNamespace(value=d),
+                is_enabled=on,
+                sleep_time=time(23, 0),
+                wake_time=time(7, 0),
+            )
+            for d, on in enumerate(flags)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "flags", [[False, True, True, True, True, True, False], [], [True] * 6]
+)
+def test_sleep_mode_is_refused_unless_all_seven_days_share_a_flag(flags):
+    """pylitterbot sets every day to the value; that would rewrite the schedule."""
+    lk, acct = link()
+    acct.robots[0].sleep_schedule = _days(flags) if flags else None
+    run(lk.start(SAVED))
+    with pytest.raises(LitterError) as info:
+        run(lk.command("sleep_mode", True))
+    assert info.value.status == 409 and "differs by day" in info.value.reason
+    assert ("set_sleep_mode", True) not in acct.robots[0].calls
+
+
+@pytest.mark.parametrize("flags", [[True] * 7, [False] * 7])
+def test_sleep_mode_is_sent_when_the_days_agree(flags):
+    lk, acct = link()
+    acct.robots[0].sleep_schedule = _days(flags)
+    run(lk.start(SAVED))
+    run(lk.command("sleep_mode", not flags[0]))
+    assert acct.robots[0].calls[-1] == ("set_sleep_mode", not flags[0])
+
+
 def test_command_false_is_a_refusal_502():
     lk, acct = link()
     acct.robots[0].results["set_volume"] = False

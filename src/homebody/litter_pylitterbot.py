@@ -16,6 +16,7 @@ from typing import Any
 
 from homebody.litter_link import (
     REFUSED,
+    SLEEP_REFUSED,
     ActivityRead,
     LitterError,
     LitterTimeout,
@@ -25,6 +26,7 @@ from homebody.litter_link import (
     SleepDay,
     Tokens,
     WeightReading,
+    sleep_toggle_ok,
 )
 
 log = logging.getLogger(__name__)
@@ -392,6 +394,10 @@ class PylitterbotLink:
         robot = self._robot
         if robot is None:
             raise LitterError("No Litter-Robot 5 is connected.", 502)
+        if name == "sleep_mode":
+            # Checked against the schedule as it is now, not as last published.
+            if not sleep_toggle_ok(self._read(robot).sleep):
+                raise LitterError(SLEEP_REFUSED, 409)
         call = self._call_for(robot, name, value)
         result = await self._bounded(call)
         if result is not True:

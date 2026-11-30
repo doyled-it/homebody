@@ -18,7 +18,7 @@ from homebody.litter_service import (
     SIGNIN_CAP,
     LitterService,
 )
-from litter_fakes import TOKENS, robot
+from litter_fakes import TOKENS, robot, week
 from test_litter_service import Harness
 
 PASSWORD = "correct-horse"
@@ -478,5 +478,49 @@ def test_sign_in_answers_without_waiting_for_a_full_poll(tmp_path):
             assert h.service.snapshot()["signed_in"] is True
             h.link.release.set()
             await h.until(lambda: h.service.snapshot()["robot"] is not None)
+
+    run(go())
+
+
+def _weekdays_only():
+    return tuple(d.__class__(d.day, 1 <= d.day <= 5, 1380, 420) for d in week())
+
+
+def test_sleep_mode_is_refused_when_days_differ_and_nothing_is_sent(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        h.link.robot = robot(sleep=_weekdays_only())
+        async with h:
+            await h.until(lambda: h.service.snapshot()["robot"] is not None)
+            for value in (False, True):
+                with pytest.raises(LitterError) as info:
+                    await h.service.command("sleep_mode", value, "home", None)
+                assert info.value.status == 409
+                assert "differs by day" in info.value.reason
+            assert h.link.commands == []
+            assert h.service.snapshot()["robot"]["sleep"]["toggle_ok"] is False
+
+    run(go())
+
+
+def test_sleep_mode_works_when_every_day_shares_the_flag(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            await h.service.command("sleep_mode", False, "home", None)
+            assert h.link.commands == [("sleep_mode", False)]
+
+    run(go())
+
+
+def test_other_controls_still_work_with_a_weekday_only_schedule(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        h.link.robot = robot(sleep=_weekdays_only())
+        async with h:
+            await h.until(lambda: h.service.snapshot()["robot"] is not None)
+            await h.service.command("volume", 10, "home", None)
+            assert h.link.commands == [("volume", 10)]
 
     run(go())

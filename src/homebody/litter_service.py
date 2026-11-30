@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from homebody import litter
 from homebody.litter_link import (
+    SLEEP_REFUSED,
     ActivityRead,
     LitterError,
     LitterLink,
@@ -27,6 +28,7 @@ from homebody.litter_link import (
     RobotRead,
     SignInRejected,
     Tokens,
+    sleep_toggle_ok,
 )
 from homebody.litter_tokens import FILE_NAME, TokenStore
 
@@ -253,6 +255,8 @@ class LitterService:
             raise LitterError("Sign in to Whisker first.", 409)
         if not self._link_ok or robot is None or robot.online is False:
             raise LitterError("The litter box is offline.", 409)
+        if name == "sleep_mode" and not sleep_toggle_ok(robot.sleep):
+            raise LitterError(SLEEP_REFUSED, 409)
         if not self._commands.allow():
             self._record(name, origin, actor, "limited")
             raise LitterError("Too many litter commands. Wait a minute.", 429)

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from homebody import litter
+from homebody import litter, litter_link
 from homebody.litter import CommandInvalid
 from litter_fakes import NOW, act, pet, robot, week
 
@@ -107,7 +107,13 @@ def test_snapshot_shape_matches_the_design():
     }
     assert r["state"] == "ready" and r["state_text"] == "Ready"
     assert r["night_light"] == {"mode": "auto", "brightness": 60}
-    assert r["sleep"] == {"on": True, "start": "23:00", "end": "07:00", "varies": False}
+    assert r["sleep"] == {
+        "on": True,
+        "start": "23:00",
+        "end": "07:00",
+        "varies": False,
+        "toggle_ok": True,
+    }
     assert r["last_clean"] == "2026-11-25T21:04:00Z"
     assert doc["cats"][0]["weight_lb"] == 11.3
     assert doc["cats"][0]["last_visit"] == "2026-11-25T21:13:10Z"
@@ -158,15 +164,35 @@ def test_sleep_varies_when_days_differ_and_off_when_none_enabled():
         "start": None,
         "end": None,
         "varies": True,
+        "toggle_ok": True,
     }
     off = snap(robot=robot(sleep=week(on=False)))["robot"]["sleep"]
-    assert off["on"] is False
+    assert off["on"] is False and off["toggle_ok"] is True
     assert snap(robot=robot(sleep=()))["robot"]["sleep"] == {
         "on": None,
         "start": None,
         "end": None,
         "varies": False,
+        "toggle_ok": False,
     }
+
+
+def test_sleep_toggle_is_read_only_when_days_differ_in_enabled_flag():
+    """Weekdays only: turning it off and on again would enable the weekend, so
+    the card must show the schedule read-only."""
+    weekdays = tuple(s.__class__(s.day, 1 <= s.day <= 5, 1380, 420) for s in week())
+    sleep = snap(robot=robot(sleep=weekdays))["robot"]["sleep"]
+    assert sleep == {
+        "on": True,
+        "start": "23:00",
+        "end": "07:00",
+        "varies": False,
+        "toggle_ok": False,
+    }
+    assert litter_link.sleep_toggle_ok(weekdays) is False
+    assert litter_link.sleep_toggle_ok(week()) is True
+    assert litter_link.sleep_toggle_ok(week(on=False)) is True
+    assert litter_link.sleep_toggle_ok(()) is False
 
 
 def test_weights_from_history_first():

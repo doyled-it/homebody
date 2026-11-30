@@ -13,7 +13,13 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from homebody.litter_link import ActivityRead, PetRead, RobotRead, SleepDay
+from homebody.litter_link import (
+    ActivityRead,
+    PetRead,
+    RobotRead,
+    SleepDay,
+    sleep_toggle_ok,
+)
 
 
 def iso(timestamp: float) -> str:
@@ -93,15 +99,40 @@ def _hhmm(minutes: int) -> str:
 
 def _sleep(days: Sequence[SleepDay]) -> dict[str, Any]:
     if not days:
-        return {"on": None, "start": None, "end": None, "varies": False}
+        return {
+            "on": None,
+            "start": None,
+            "end": None,
+            "varies": False,
+            "toggle_ok": False,
+        }
+    toggle = sleep_toggle_ok(days)
     enabled = [d for d in days if d.on]
     if not enabled:
-        return {"on": False, "start": None, "end": None, "varies": False}
+        return {
+            "on": False,
+            "start": None,
+            "end": None,
+            "varies": False,
+            "toggle_ok": toggle,
+        }
     windows = {(d.start_minute, d.end_minute) for d in enabled}
     if len(windows) == 1:
         start, end = next(iter(windows))
-        return {"on": True, "start": _hhmm(start), "end": _hhmm(end), "varies": False}
-    return {"on": True, "start": None, "end": None, "varies": True}
+        return {
+            "on": True,
+            "start": _hhmm(start),
+            "end": _hhmm(end),
+            "varies": False,
+            "toggle_ok": toggle,
+        }
+    return {
+        "on": True,
+        "start": None,
+        "end": None,
+        "varies": True,
+        "toggle_ok": toggle,
+    }
 
 
 def _local_midnight(now: float, zone: str | None) -> float:

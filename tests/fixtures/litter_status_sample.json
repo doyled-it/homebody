@@ -26,7 +26,8 @@
       "on": true,
       "start": "23:00",
       "end": "07:00",
-      "varies": false
+      "varies": false,
+      "toggle_ok": true
     },
     "volume": 40
   },

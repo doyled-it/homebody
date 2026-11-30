@@ -7,7 +7,7 @@ appears only as an argument to ``sign_in`` and is never kept.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -46,6 +46,22 @@ class SleepDay:
     on: bool
     start_minute: int  # minutes from midnight
     end_minute: int
+
+
+SLEEP_REFUSED = (
+    "Sleep mode differs by day, so it cannot be switched here. "
+    "Change it in the Whisker app."
+)
+
+
+def sleep_toggle_ok(days: Sequence[SleepDay]) -> bool:
+    """True when all seven days share one enabled flag.
+
+    The library's toggle sets every day to the one value, so on a schedule where
+    days differ (weekdays only, say) off then on would enable the weekend. Then the
+    schedule is shown read-only and the toggle is refused.
+    """
+    return len(days) == 7 and len({d.on for d in days}) == 1
 
 
 @dataclass(frozen=True)
