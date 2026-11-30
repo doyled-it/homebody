@@ -53,7 +53,7 @@ def test_command_runs_polls_early_and_audits(tmp_path):
             before = h.link.calls.count("refresh_robot")
             await h.service.command("volume", 55, "home", None)
             assert h.link.commands == [("volume", 55)]
-            assert h.link.calls.count("refresh_robot") > before
+            await h.until(lambda: h.link.calls.count("refresh_robot") > before)
             [line] = h.lines()
             assert (line["kind"], line["event"], line["origin"], line["result"]) == (
                 "litter",
@@ -199,8 +199,8 @@ def test_sign_in_from_home_saves_tokens_0600_and_finds_the_robot(tmp_path):
             assert result == {"robot": True}
             assert h.store.load() == TOKENS
             assert stat.S_IMODE(h.store.path.stat().st_mode) == 0o600
-            snap = h.service.snapshot()
-            assert snap["signed_in"] is True and snap["robot"] is not None
+            assert h.service.snapshot()["signed_in"] is True
+            await h.until(lambda: h.service.snapshot()["robot"] is not None)
             assert h.lines()[-1]["event"] == "sign_in"
             assert "example" not in h.audit.path.read_text()
             await h.until(lambda: h.link.calls.count("start") == 0)
@@ -240,6 +240,7 @@ def test_a_failed_re_sign_in_keeps_the_old_tokens_not_the_new_ones(tmp_path):
 def test_sign_in_with_no_robot_reports_false(tmp_path):
     async def go():
         h = AuditHarness(tmp_path, tokens=None)
+        h.link.has_robot = False
         h.link.robot = None
         async with h:
             assert await h.service.sign_in("a@b.c", PASSWORD, "home") == {
@@ -442,5 +443,40 @@ def test_a_command_waiting_on_a_busy_link_times_out_inside_its_own_deadline(tmp_
             assert h.link.commands == []  # it was never sent
             assert h.lines()[-1]["result"] == "timeout"
             h.link.release.set()
+
+    run(go())
+
+
+def test_command_answers_without_waiting_for_a_full_poll(tmp_path):
+    """200 follows Whisker accepting the command; the poll that shows the result
+    runs right after, off the request."""
+
+    async def go():
+        h = AuditHarness(tmp_path, call_timeout=5.0)
+        async with h:
+            await ready(h)
+            h.link.release = asyncio.Event()  # the next poll will be slow
+            before = h.link.calls.count("refresh_robot")
+            started = asyncio.get_running_loop().time()
+            await h.service.command("volume", 30, "home", None)
+            assert asyncio.get_running_loop().time() - started < 0.1
+            await h.until(lambda: h.link.calls.count("refresh_robot") > before)
+            h.link.release.set()
+            assert h.lines()[-1]["result"] == "ok"
+
+    run(go())
+
+
+def test_sign_in_answers_without_waiting_for_a_full_poll(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None, call_timeout=5.0)
+        h.link.release = asyncio.Event()
+        async with h:
+            started = asyncio.get_running_loop().time()
+            assert await h.service.sign_in("a@b.c", PASSWORD, "home") == {"robot": True}
+            assert asyncio.get_running_loop().time() - started < 0.1
+            assert h.service.snapshot()["signed_in"] is True
+            h.link.release.set()
+            await h.until(lambda: h.service.snapshot()["robot"] is not None)
 
     run(go())

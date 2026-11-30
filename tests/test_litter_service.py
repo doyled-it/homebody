@@ -62,6 +62,7 @@ class Harness:
 
     async def __aenter__(self):
         self.task = asyncio.create_task(self.service.run(self.stop))
+        await asyncio.sleep(0.01)  # let the loop start before the test acts
         return self
 
     async def __aexit__(self, *exc):

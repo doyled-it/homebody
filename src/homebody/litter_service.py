@@ -220,11 +220,10 @@ class LitterService:
         self._session = True
         self._failures = 0
         self._pets_due = now
-        self._robot_due = now + POLL_SECONDS
-        await self._poll(now)
+        self._poll_soon(now)  # the poll that fills the card runs off this request
         self._publish_if_changed()
         self._record("sign_in", origin, None, "ok")
-        return {"robot": self._robot is not None}
+        return {"robot": self._link.has_robot}
 
     async def sign_out(self, origin: Origin) -> None:
         if origin != "home":
@@ -272,8 +271,7 @@ class LitterService:
             raise LitterError("Whisker sign-in lapsed. Sign in again.", 401) from None
         except LitterTimeout:
             self._record(name, origin, actor, "timeout")
-            self._robot_due = self._clock()  # let the next poll settle it
-            self._wake.set()
+            self._poll_soon(self._clock())  # let the next poll settle it
             raise
         except LitterError as error:
             self._record(name, origin, actor, "refused")
@@ -283,7 +281,7 @@ class LitterService:
             self._record(name, origin, actor, "failed")
             raise LitterError(UNREACHABLE, 502) from None
         self._record(name, origin, actor, "ok")
-        await self._poll(self._clock())
+        self._poll_soon(self._clock())
         self._publish_if_changed()
 
     # supervisor
@@ -354,6 +352,11 @@ class LitterService:
                     return await call(*args)
         except TimeoutError:
             raise LitterTimeout() from None
+
+    def _poll_soon(self, now: float) -> None:
+        """Make the next robot poll due now and wake the loop to run it."""
+        self._robot_due = now
+        self._wake.set()
 
     async def _close_link(self) -> None:
         self._session = False
