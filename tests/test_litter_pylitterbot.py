@@ -49,7 +49,11 @@ class LitterRobot5:  # the adapter picks robots by class name
             ]
         )
         self.timezone = "America/Los_Angeles"
-        self._data = {"soundSettings": {"volume": 40}}
+        self._data = {
+            "soundSettings": {"volume": 40},
+            "litterRobotSettings": {"cycleDelay": 7},
+            "nightLightSettings": {"mode": "Auto", "brightness": 60},
+        }
         self.sound_volume = 40
         self.serial = "LR5-INVENTED"
         self.name = "Invented"
@@ -249,6 +253,24 @@ def test_volume_is_none_when_sound_settings_missing():
     acct.robots = [LitterRobot5(_data={}, sound_volume=0)]
     run(lk.start(SAVED))
     assert run(lk.refresh_robot()).volume is None
+
+
+def test_missing_settings_blocks_read_as_null_not_defaults():
+    lk, acct = link()
+    # pylitterbot answers 7 and 0 when these blocks are missing; we send null.
+    acct.robots = [
+        LitterRobot5(
+            _data={},
+            clean_cycle_wait_time_minutes=7,
+            night_light_brightness=0,
+            night_light_mode=None,
+            sound_volume=0,
+        )
+    ]
+    run(lk.start(SAVED))
+    r = run(lk.refresh_robot())
+    assert r.wait_minutes is None and r.night_light_brightness is None
+    assert r.night_light_mode is None and r.volume is None
 
 
 def test_offline_robot_reads_offline():

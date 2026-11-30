@@ -189,9 +189,14 @@ class PylitterbotLink:
             for d in (schedule.days if schedule is not None else ())
         )
         data = getattr(robot, "_data", None)
-        has_sound = isinstance(data, dict) and isinstance(
-            data.get("soundSettings"), dict
-        )
+        if not isinstance(data, dict):
+            data = {}
+
+        def has(block: str) -> bool:
+            # pylitterbot answers a default (7, 0) when a block is missing; an
+            # offline payload can lack them, so the value is null instead.
+            return isinstance(data.get(block), dict)
+
         cat = robot.cat_detect
         return RobotRead(
             model=robot.model,
@@ -203,12 +208,22 @@ class PylitterbotLink:
             litter_percent=round(robot.litter_level),
             cat_detected=bool(cat) and str(cat).lower() != "clear",
             last_seen=_stamp(robot.last_seen),
-            wait_minutes=robot.clean_cycle_wait_time_minutes,
-            night_light_mode=None if mode is None else str(mode.value).lower(),
-            night_light_brightness=robot.night_light_brightness,
+            wait_minutes=(
+                robot.clean_cycle_wait_time_minutes
+                if has("litterRobotSettings")
+                else None
+            ),
+            night_light_mode=(
+                str(mode.value).lower()
+                if mode is not None and has("nightLightSettings")
+                else None
+            ),
+            night_light_brightness=(
+                robot.night_light_brightness if has("nightLightSettings") else None
+            ),
             panel_lock=bool(robot.panel_lock_enabled),
             sleep=days,
-            volume=int(robot.sound_volume) if has_sound else None,
+            volume=int(robot.sound_volume) if has("soundSettings") else None,
             timezone=robot.timezone,
         )
 
