@@ -130,6 +130,9 @@ class LitterService:
         self._pets_due = 0.0
         self._published: dict[str, Any] | None = None
         self._signing_in = False
+        # Bumped whenever the session changes (sign-out, a lapse, a new sign-in), so
+        # a poll that started under an older session cannot write its results.
+        self._gen = 0
         self._commands = _Limit(COMMAND_CAP, COMMAND_WINDOW, clock)
         self._signins = _Limit(SIGNIN_CAP, SIGNIN_WINDOW, clock)
         link.on_tokens = self._save_tokens
@@ -204,6 +207,7 @@ class LitterService:
             self._record("sign_in", origin, None, "failed")
             raise LitterError("The hub could not keep the sign-in.", 500) from None
         now = self._clock()
+        self._gen += 1
         self._signed_in = True
         self._session = True
         self._failures = 0
@@ -218,16 +222,13 @@ class LitterService:
         if origin != "home":
             self._record("sign_out", origin, None, "refused_origin")
             raise LitterError("Sign out of Whisker from the home Wi-Fi.", 403)
+        # Forget everything first, in one step with no await, so an in-flight poll
+        # cannot undo it; the close then waits its turn for the link.
+        self._gen += 1
         self._store.clear()
-        self._signed_in = False
-        self._link_ok = False
-        self._error = None
-        self._robot = None
-        self._pets = []
-        self._activities = []
-        self._failures = 0
-        await self._close_link()
+        self._forget()
         self._publish_if_changed()
+        await self._close_link()
         self._record("sign_out", origin, None, "ok")
 
     async def command(
@@ -336,7 +337,8 @@ class LitterService:
         self._session = False
         try:
             async with asyncio.timeout(self._call_timeout):
-                await self._link.close()
+                async with self._lock:
+                    await self._link.close()
         except Exception as error:  # noqa: BLE001
             log.warning("litter close failed: %s", type(error).__name__)
 
@@ -356,13 +358,18 @@ class LitterService:
         if tokens is None:
             await self._auth_lost(clear=False)
             return
+        gen = self._gen
         try:
             has_robot = await self._call(self._link.start, tokens)
         except SignInRejected:
-            await self._auth_lost()
+            if gen == self._gen:
+                await self._auth_lost()
             return
         except Exception as error:  # noqa: BLE001
-            self._fail(error, now, opening=True)
+            if gen == self._gen:
+                self._fail(error, now, opening=True)
+            return
+        if gen != self._gen:
             return
         self._session = True
         self._robot_due = now
@@ -375,23 +382,35 @@ class LitterService:
             self._set_link(False, NO_ROBOT, now, schedule=ROBOT_BACKOFF[-1])
 
     async def _poll(self, now: float) -> None:
-        """Poll the robot (and the pets when due). Never raises."""
+        """Poll the robot (and the pets when due). Never raises. Results from a
+        session that ended meanwhile (sign-out, a lapse) are discarded."""
+        gen = self._gen
         try:
             robot = await self._call(self._link.refresh_robot)
+            if gen != self._gen:
+                return
             if robot is None:
                 self._robot = None
                 self._set_link(False, NO_ROBOT, now, schedule=ROBOT_BACKOFF[-1])
                 return
             self._robot = robot
-            self._activities = await self._call(self._link.activity)
+            activities = await self._call(self._link.activity)
+            if gen != self._gen:
+                return
+            self._activities = activities
             if now >= self._pets_due:
-                self._pets = await self._call(self._link.refresh_pets)
+                pets = await self._call(self._link.refresh_pets)
+                if gen != self._gen:
+                    return
+                self._pets = pets
                 self._pets_due = now + PET_SECONDS
         except SignInRejected:
-            await self._auth_lost()
+            if gen == self._gen:
+                await self._auth_lost()
             return
         except Exception as error:  # noqa: BLE001
-            self._fail(error, now)
+            if gen == self._gen:
+                self._fail(error, now)
             return
         self._failures = 0
         self._last_ok = now
@@ -422,8 +441,15 @@ class LitterService:
         """Whisker rejected the tokens: forget them and wait for a sign-in."""
         if self._signed_in:
             log.warning("litter sign-in lapsed; sign in again")
+        self._gen += 1
         if clear:
             self._store.clear()
+        self._forget()
+        await self._close_link()
+        self._publish_if_changed()
+
+    def _forget(self) -> None:
+        """Drop the session's data and mark the service signed out."""
         self._signed_in = False
         self._link_ok = False
         self._error = None
@@ -431,8 +457,6 @@ class LitterService:
         self._pets = []
         self._activities = []
         self._failures = 0
-        await self._close_link()
-        self._publish_if_changed()
 
     def _publish_if_changed(self) -> None:
         try:

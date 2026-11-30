@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -69,6 +70,8 @@ class FakeLitterLink:
         self.closed = False
         self.sign_in_error: Exception | None = None
         self.tokens_before_error = False
+        self.release: asyncio.Event | None = None
+        self.tokens_on_refresh = False
         self.start_error: Exception | None = None
         self.robot_error: Exception | None = None
         self.command_error: Exception | None = None
@@ -102,6 +105,10 @@ class FakeLitterLink:
 
     async def refresh_robot(self) -> RobotRead | None:
         await self._gate("refresh_robot")
+        if self.release is not None:
+            await self.release.wait()  # a slow call the test holds open
+        if self.tokens_on_refresh:
+            self.on_tokens(dict(TOKENS))  # a token refresh finishing inside the call
         if self.robot_error is not None:
             raise self.robot_error
         return self.robot

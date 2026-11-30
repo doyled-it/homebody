@@ -25,7 +25,7 @@ class Clock:
 
 
 class Harness:
-    def __init__(self, tmp_path, *, tokens=TOKENS, link=None):
+    def __init__(self, tmp_path, *, tokens=TOKENS, link=None, call_timeout=0.2):
         self.link = link or FakeLitterLink()
         self.store = TokenStore(tmp_path / "litter-tokens.json")
         if tokens is not None:
@@ -40,7 +40,7 @@ class Harness:
             clock=self.clock,
             tick_seconds=0.002,
             pause=self._pause,
-            call_timeout=0.2,
+            call_timeout=call_timeout,
         )
         self.stop = asyncio.Event()
         self.task: asyncio.Task | None = None

@@ -353,3 +353,43 @@ def test_the_password_reaches_no_log_file_exception_or_token_file(tmp_path, capl
         assert LEAKY not in json.dumps(h.service.snapshot())
 
     run(go())
+
+
+def test_sign_out_during_an_inflight_poll_sticks(tmp_path):
+    """A refresh that finishes after sign-out must not rewrite the token file or
+    repopulate the document."""
+
+    async def go():
+        h = AuditHarness(tmp_path, call_timeout=5.0)
+        async with h:
+            await ready(h)
+            h.link.release = asyncio.Event()
+            h.link.tokens_on_refresh = True
+            h.clock.t += 31
+            await h.until(lambda: h.link.calls.count("refresh_robot") == 2)
+            await h.service.sign_out("home")
+            assert not h.store.path.exists()
+            h.link.release.set()
+            await asyncio.sleep(0.05)
+            assert not h.store.path.exists()
+            snap = h.service.snapshot()
+            assert snap["signed_in"] is False and snap["robot"] is None
+            assert snap["link"]["ok"] is False and snap["cats"] == []
+
+    run(go())
+
+
+def test_sign_out_does_not_wait_for_a_hung_call(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, call_timeout=0.3)
+        async with h:
+            await ready(h)
+            h.link.hang_on = {"refresh_robot"}
+            h.clock.t += 31
+            await h.until(lambda: h.link.calls.count("refresh_robot") == 2)
+            started = asyncio.get_running_loop().time()
+            await h.service.sign_out("home")
+            assert asyncio.get_running_loop().time() - started < 1.5
+            assert h.service.snapshot()["signed_in"] is False
+
+    run(go())
