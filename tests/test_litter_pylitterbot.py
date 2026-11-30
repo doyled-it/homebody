@@ -123,6 +123,44 @@ class Pet:
         return [SimpleNamespace(timestamp=t, weight=w) for t, w in self._history]
 
 
+class Session:
+    def __init__(self):
+        self.tokens = dict(SAVED)
+        self.forced = 0
+        self.refresh_error = None
+
+    async def refresh_tokens(self, ignore_unexpired=False):
+        assert ignore_unexpired is True
+        self.forced += 1
+        if self.refresh_error:
+            raise self.refresh_error
+
+
+def cognito(code):
+    class ClientError(Exception):
+        response = {"Error": {"Code": code, "Message": "text with SECRET"}}
+
+    return ClientError("raw")
+
+
+def wrapped(cause):
+    """What Account.connect raises: a login exception caused by the real error."""
+    from pylitterbot.exceptions import LitterRobotLoginException
+
+    error = LitterRobotLoginException("Unable to login")
+    error.__cause__ = cause
+    return error
+
+
+def http(status):
+    class ClientResponseError(Exception):
+        pass
+
+    error = ClientResponseError("raw")
+    error.status = status
+    return error
+
+
 class StubAccount:
     def __init__(self, token=None, token_update_callback=None, **_):
         self.token = token
@@ -135,7 +173,7 @@ class StubAccount:
         self.connected_with = None
         self.disconnected = False
         self.hang = False
-        self.session = SimpleNamespace(tokens=dict(SAVED))
+        self.session = Session()
 
     async def connect(
         self, username=None, password=None, load_robots=False, load_pets=False, **extra
@@ -278,10 +316,8 @@ def test_sign_in_rejected_has_no_credentials_in_it(caplog):
 
 
 def test_sign_in_auth_failure_is_401():
-    from pylitterbot.exceptions import LitterRobotLoginException
-
     lk, acct = link()
-    acct.connect_error = LitterRobotLoginException("nope")
+    acct.connect_error = wrapped(cognito("NotAuthorizedException"))
     with pytest.raises(SignInRejected) as info:
         run(lk.sign_in(EMAIL, PASSWORD))
     assert info.value.status == 401
@@ -295,6 +331,127 @@ def test_cognito_not_authorized_is_a_rejection():
     acct.connect_error = ClientError("x")
     with pytest.raises(SignInRejected):
         run(lk.start(SAVED))
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "TooManyRequestsException",
+        "InternalErrorException",
+        "LimitExceededException",
+        "ServiceUnavailable",
+    ],
+)
+def test_a_cognito_outage_or_throttle_never_clears_tokens(code):
+    lk, acct = link()
+    acct.connect_error = wrapped(cognito(code))
+    with pytest.raises(LitterError) as info:
+        run(lk.start(SAVED))
+    assert not isinstance(info.value, SignInRejected) and info.value.status == 502
+
+
+def test_a_throttled_sign_in_is_not_a_rejected_password():
+    lk, acct = link()
+    acct.connect_error = wrapped(cognito("TooManyRequestsException"))
+    with pytest.raises(LitterError) as info:
+        run(lk.sign_in(EMAIL, PASSWORD))
+    assert not isinstance(info.value, SignInRejected) and info.value.status == 502
+
+
+def test_wrapped_not_authorized_on_refresh_is_a_rejection():
+    lk, acct = link()
+    acct.connect_error = wrapped(cognito("NotAuthorizedException"))
+    with pytest.raises(SignInRejected):
+        run(lk.start(SAVED))
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_robot_api_auth_error_forces_one_refresh_then_succeeds(status):
+    lk, acct = link()
+    run(lk.start(SAVED))
+    robot_ = acct.robots[0]
+    errors = [wrapped(http(status))]
+    real = robot_.refresh
+
+    async def flaky():
+        if errors:
+            raise errors.pop()
+        await real()
+
+    robot_.refresh = flaky
+    assert run(lk.refresh_robot()) is not None
+    assert acct.session.forced == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_robot_api_auth_error_that_persists_after_a_refresh_rejects(status):
+    lk, acct = link()
+    run(lk.start(SAVED))
+
+    async def always():
+        raise http(status)
+
+    acct.robots[0].refresh = always
+    with pytest.raises(SignInRejected):
+        run(lk.refresh_robot())
+    assert acct.session.forced == 1
+
+
+def test_forced_refresh_rejected_by_cognito_rejects():
+    lk, acct = link()
+    run(lk.start(SAVED))
+    acct.session.refresh_error = cognito("NotAuthorizedException")
+
+    async def denied():
+        raise http(401)
+
+    acct.robots[0].refresh = denied
+    with pytest.raises(SignInRejected):
+        run(lk.refresh_robot())
+
+
+def test_forced_refresh_failing_for_another_reason_keeps_the_tokens():
+    lk, acct = link()
+    run(lk.start(SAVED))
+    acct.session.refresh_error = cognito("InternalErrorException")
+
+    async def denied():
+        raise http(401)
+
+    acct.robots[0].refresh = denied
+    with pytest.raises(LitterError) as info:
+        run(lk.refresh_robot())
+    assert not isinstance(info.value, SignInRejected)
+
+
+def test_start_with_a_401_from_the_robot_api_gets_one_retry():
+    lk, acct = link()
+    real = acct.connect
+    calls = []
+
+    async def connect(**kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise wrapped(http(401))
+        await real(**kw)
+
+    acct.connect = connect
+    assert run(lk.start(SAVED)) is True
+    assert acct.session.forced == 1 and len(calls) == 2
+
+
+def test_other_errors_are_a_502_that_keeps_tokens():
+    lk, acct = link()
+    run(lk.start(SAVED))
+
+    async def boom():
+        raise RuntimeError("anything else")
+
+    acct.robots[0].refresh = boom
+    with pytest.raises(LitterError) as info:
+        run(lk.refresh_robot())
+    assert not isinstance(info.value, SignInRejected) and info.value.status == 502
+    assert acct.session.forced == 0
 
 
 def test_refresh_robot_maps_every_field():

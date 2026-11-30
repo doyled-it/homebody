@@ -39,7 +39,9 @@ for _name in _QUIET_LOGGERS:
 CALL_TIMEOUT = 20.0
 ACTIVITY_LIMIT = 100
 WEIGHT_LIMIT = 50
-_AUTH_CODES = {
+# Cognito answers that mean "these credentials are wrong".
+_REFRESH_CODES = {"NotAuthorizedException"}
+_SIGNIN_CODES = {
     "NotAuthorizedException",
     "UserNotFoundException",
     "PasswordResetRequiredException",
@@ -64,20 +66,54 @@ def _default_factory(token: Tokens | None, callback: Callable[[Any], None]) -> A
     )
 
 
-def translate(error: BaseException) -> LitterError:
-    """Map anything the library raises onto a ``LitterError`` with a fixed text."""
+class _AuthStatus(LitterError):
+    """The robot API answered 401 or 403. Internal: ``_guarded`` turns it into one
+    forced token refresh, and only a second failure counts as a rejection."""
+
+    def __init__(self) -> None:
+        super().__init__(_UNREACHABLE, 502)
+
+
+def _chain(error: BaseException) -> list[BaseException]:
+    """The error and its causes (pylitterbot wraps the real error as a cause)."""
+    out: list[BaseException] = []
+    while error is not None and len(out) < 5:
+        out.append(error)
+        error = error.__cause__  # type: ignore[assignment]
+    return out
+
+
+def _cognito_code(error: BaseException) -> str | None:
+    for item in _chain(error):
+        response = getattr(item, "response", None)
+        if isinstance(response, dict):
+            code = response.get("Error", {}).get("Code")
+            if isinstance(code, str):
+                return code
+    return None
+
+
+def _auth_status(error: BaseException) -> bool:
+    return any(getattr(e, "status", None) in (401, 403) for e in _chain(error))
+
+
+def translate(error: BaseException, *, signing_in: bool = False) -> LitterError:
+    """Map anything the library raises onto a ``LitterError`` with a fixed text.
+
+    Only Cognito saying the credentials are wrong is a ``SignInRejected`` (a
+    refresh token refused, or a bad password when ``signing_in``). A throttle, a
+    5xx or a network error is a 502, so a transient failure never costs the
+    owner their sign-in. A 401 or 403 from the robot API is ``_AuthStatus``.
+    """
     if isinstance(error, LitterError):
         return error
     if isinstance(error, TimeoutError):
         return LitterTimeout()
-    code = getattr(error, "response", None)
-    code = code.get("Error", {}).get("Code") if isinstance(code, dict) else None
-    if (
-        type(error).__name__ == "LitterRobotLoginException"
-        or code in _AUTH_CODES
-        or getattr(error, "status", None) in (401, 403)
-    ):
+    code = _cognito_code(error)
+    if code in (_SIGNIN_CODES if signing_in else _REFRESH_CODES):
         return SignInRejected()
+    if not signing_in and _auth_status(error):
+        return _AuthStatus()
     return LitterError(_UNREACHABLE, 502)
 
 
@@ -120,14 +156,30 @@ class PylitterbotLink:
             except Exception as error:  # noqa: BLE001 - saving must not break a poll
                 log.warning("litter token hook failed: %s", type(error).__name__)
 
-    async def _bounded(self, awaitable: Awaitable[Any]) -> Any:
+    async def _bounded(
+        self, awaitable: Awaitable[Any], *, signing_in: bool = False
+    ) -> Any:
         try:
             async with asyncio.timeout(self._timeout):
                 return await awaitable
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            raise translate(error) from None
+            raise translate(error, signing_in=signing_in) from None
+
+    async def _guarded(self, make: Callable[[], Awaitable[Any]]) -> Any:
+        """Run a robot API call. On a 401 or 403 force one token refresh and try
+        once more; only a second auth failure (or Cognito refusing the refresh
+        token) is a rejection that clears the sign-in."""
+        try:
+            return await self._bounded(make())
+        except _AuthStatus:
+            pass
+        await self._bounded(self._account.session.refresh_tokens(ignore_unexpired=True))
+        try:
+            return await self._bounded(make())
+        except _AuthStatus:
+            raise SignInRejected() from None
 
     @property
     def has_robot(self) -> bool:
@@ -147,8 +199,8 @@ class PylitterbotLink:
         account = self._factory(tokens, self._tokens_changed)
         self._account = account
         try:
-            await self._bounded(
-                account.connect(
+            await self._guarded(
+                lambda: account.connect(
                     load_robots=True, load_pets=True, robot_types=_robot_types()
                 )
             )
@@ -169,7 +221,8 @@ class PylitterbotLink:
                     load_robots=True,
                     load_pets=True,
                     robot_types=_robot_types(),
-                )
+                ),
+                signing_in=True,
             )
         except LitterError:
             await self.close()
@@ -199,12 +252,14 @@ class PylitterbotLink:
         if self._robot is None and self._account is not None:
             # A failed fetch at start leaves no robot; ask again on each poll (the
             # service backs these polls off) instead of waiting for a restart.
-            await self._bounded(self._account.load_robots(robot_types=_robot_types()))
+            await self._guarded(
+                lambda: self._account.load_robots(robot_types=_robot_types())
+            )
             self._pick_robot(quiet=True)
         robot = self._robot
         if robot is None:
             return None
-        await self._bounded(robot.refresh())
+        await self._guarded(robot.refresh)
         return self._read(robot)
 
     @staticmethod
@@ -263,7 +318,7 @@ class PylitterbotLink:
     async def refresh_pets(self) -> list[PetRead]:
         if self._account is None:
             return []
-        await self._bounded(self._account.load_pets())
+        await self._guarded(self._account.load_pets)
         out: list[PetRead] = []
         for pet in self._account.pets:
             readings: tuple[WeightReading, ...] = ()
@@ -292,7 +347,8 @@ class PylitterbotLink:
     async def activity(self) -> list[ActivityRead]:
         if self._robot is None:
             return []
-        raw = await self._bounded(self._robot.get_activities(limit=ACTIVITY_LIMIT))
+        robot = self._robot
+        raw = await self._guarded(lambda: robot.get_activities(limit=ACTIVITY_LIMIT))
         out: list[ActivityRead] = []
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
