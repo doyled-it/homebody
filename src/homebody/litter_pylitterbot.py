@@ -77,11 +77,17 @@ class _AuthStatus(LitterError):
 
 
 def _chain(error: BaseException) -> list[BaseException]:
-    """The error and its causes (pylitterbot wraps the real error as a cause)."""
+    """The error and what led to it, through ``__cause__`` or ``__context__``.
+
+    pylitterbot's ``Account.connect`` does ``raise LitterRobotLoginException(
+    f"...{err.response['message']}") from err``, but a Cognito ``ClientError`` has
+    no top-level ``message`` key, so the f-string raises ``KeyError`` inside the
+    handler and the Cognito error survives only as ``__context__``. Bounded.
+    """
     out: list[BaseException] = []
     while error is not None and len(out) < 5:
         out.append(error)
-        error = error.__cause__  # type: ignore[assignment]
+        error = error.__cause__ or error.__context__  # type: ignore[assignment]
     return out
 
 

@@ -285,8 +285,9 @@ out. A rejected token clears the file and the status reads `signed_in: false`
 with no retry loop. Sign out deletes the file.
 
 Only Whisker refusing the credentials clears the tokens: Cognito's
-`NotAuthorizedException` on a refresh (found through `__cause__`, since
-pylitterbot wraps it), or a 401/403 from the robot API that still fails after one
+`NotAuthorizedException` on a refresh (found through `__cause__` or
+`__context__`: pylitterbot's own handler raises a `KeyError` while formatting the
+error, so the Cognito error is only the context), or a 401/403 from the robot API that still fails after one
 forced `refresh_tokens(ignore_unexpired=True)`. A throttle, a 5xx, a network error
 or any other failure is a 502 with backoff and the tokens stay. A sign-in saves
 nothing until it completes (the library fires its token event on login, before the

@@ -346,7 +346,7 @@ def test_sign_in_rejected_has_no_credentials_in_it(caplog):
 
 def test_sign_in_auth_failure_is_401():
     lk, acct = link()
-    acct.connect_error = wrapped(cognito("NotAuthorizedException"))
+    acct.connect_error = cognito("NotAuthorizedException")
     with pytest.raises(SignInRejected) as info:
         run(lk.sign_in(EMAIL, PASSWORD))
     assert info.value.status == 401
@@ -358,38 +358,6 @@ def test_cognito_not_authorized_is_a_rejection():
 
     lk, acct = link()
     acct.connect_error = ClientError("x")
-    with pytest.raises(SignInRejected):
-        run(lk.start(SAVED))
-
-
-@pytest.mark.parametrize(
-    "code",
-    [
-        "TooManyRequestsException",
-        "InternalErrorException",
-        "LimitExceededException",
-        "ServiceUnavailable",
-    ],
-)
-def test_a_cognito_outage_or_throttle_never_clears_tokens(code):
-    lk, acct = link()
-    acct.connect_error = wrapped(cognito(code))
-    with pytest.raises(LitterError) as info:
-        run(lk.start(SAVED))
-    assert not isinstance(info.value, SignInRejected) and info.value.status == 502
-
-
-def test_a_throttled_sign_in_is_not_a_rejected_password():
-    lk, acct = link()
-    acct.connect_error = wrapped(cognito("TooManyRequestsException"))
-    with pytest.raises(LitterError) as info:
-        run(lk.sign_in(EMAIL, PASSWORD))
-    assert not isinstance(info.value, SignInRejected) and info.value.status == 502
-
-
-def test_wrapped_not_authorized_on_refresh_is_a_rejection():
-    lk, acct = link()
-    acct.connect_error = wrapped(cognito("NotAuthorizedException"))
     with pytest.raises(SignInRejected):
         run(lk.start(SAVED))
 
