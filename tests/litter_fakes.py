@@ -68,6 +68,7 @@ class FakeLitterLink:
         self.started_with: Tokens | None = None
         self.closed = False
         self.sign_in_error: Exception | None = None
+        self.tokens_before_error = False
         self.start_error: Exception | None = None
         self.robot_error: Exception | None = None
         self.command_error: Exception | None = None
@@ -90,6 +91,8 @@ class FakeLitterLink:
 
     async def sign_in(self, email: str, password: str) -> Tokens:
         await self._gate("sign_in")
+        if self.tokens_before_error:
+            self.on_tokens(dict(TOKENS))  # the library fires on login, before robots
         if self.sign_in_error is not None:
             raise self.sign_in_error
         if password != "correct-horse":

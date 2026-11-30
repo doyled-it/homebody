@@ -202,6 +202,35 @@ def test_sign_in_from_home_saves_tokens_0600_and_finds_the_robot(tmp_path):
     run(go())
 
 
+def test_a_sign_in_that_fails_after_login_leaves_no_token_file(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        h.link.tokens_before_error = True
+        h.link.sign_in_error = LitterTimeout()
+        async with h:
+            with pytest.raises(LitterError):
+                await h.service.sign_in("a@b.c", PASSWORD, "home")
+            assert not h.store.path.exists()
+            assert h.service.snapshot()["signed_in"] is False
+
+    run(go())
+
+
+def test_a_failed_re_sign_in_keeps_the_old_tokens_not_the_new_ones(tmp_path):
+    async def go():
+        old = {"access_token": "o1", "id_token": "o2", "refresh_token": "o3"}
+        h = AuditHarness(tmp_path, tokens=old)
+        async with h:
+            await ready(h)
+            h.link.tokens_before_error = True
+            h.link.sign_in_error = LitterTimeout()
+            with pytest.raises(LitterError):
+                await h.service.sign_in("a@b.c", PASSWORD, "home")
+            assert h.store.load() == old
+
+    run(go())
+
+
 def test_sign_in_with_no_robot_reports_false(tmp_path):
     async def go():
         h = AuditHarness(tmp_path, tokens=None)

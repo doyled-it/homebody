@@ -145,11 +145,22 @@ class PylitterbotLink:
         self._timeout = timeout
         self._account: Any = None
         self._robot: Any = None
+        # Bumped on every close, so a late token callback from a closed session
+        # (a refresh still running when the owner signed out) is dropped.
+        self._generation = 0
+        # True while sign_in runs: the library fires its token event on login,
+        # before the robots load, and a sign-in that then fails must save nothing.
+        self._signing_in = False
         self.on_tokens: Callable[[Tokens], None] = lambda _t: None
 
     # session
 
-    def _tokens_changed(self, tokens: Any) -> None:
+    def _callback_for(self, generation: int) -> Callable[[Any], None]:
+        return lambda tokens: self._tokens_changed(tokens, generation)
+
+    def _tokens_changed(self, tokens: Any, generation: int) -> None:
+        if generation != self._generation or self._signing_in:
+            return
         if isinstance(tokens, dict) and tokens:
             try:
                 self.on_tokens({k: v for k, v in tokens.items() if isinstance(v, str)})
@@ -196,7 +207,7 @@ class PylitterbotLink:
 
     async def start(self, tokens: Tokens) -> bool:
         await self.close()
-        account = self._factory(tokens, self._tokens_changed)
+        account = self._factory(tokens, self._callback_for(self._generation))
         self._account = account
         try:
             await self._guarded(
@@ -211,8 +222,9 @@ class PylitterbotLink:
 
     async def sign_in(self, email: str, password: str) -> Tokens:
         await self.close()
-        account = self._factory(None, self._tokens_changed)
+        account = self._factory(None, self._callback_for(self._generation))
         self._account = account
+        self._signing_in = True
         try:
             await self._bounded(
                 account.connect(
@@ -227,6 +239,8 @@ class PylitterbotLink:
         except LitterError:
             await self.close()
             raise
+        finally:
+            self._signing_in = False
         tokens = account.session.tokens
         if not tokens:
             await self.close()
@@ -236,6 +250,7 @@ class PylitterbotLink:
 
     async def close(self) -> None:
         account, self._account, self._robot = self._account, None, None
+        self._generation += 1
         if account is None:
             return
         try:

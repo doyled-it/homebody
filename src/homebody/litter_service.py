@@ -129,6 +129,7 @@ class LitterService:
         self._robot_due = 0.0
         self._pets_due = 0.0
         self._published: dict[str, Any] | None = None
+        self._signing_in = False
         self._commands = _Limit(COMMAND_CAP, COMMAND_WINDOW, clock)
         self._signins = _Limit(SIGNIN_CAP, SIGNIN_WINDOW, clock)
         link.on_tokens = self._save_tokens
@@ -180,6 +181,7 @@ class LitterService:
             raise LitterError(
                 "Too many sign-in attempts. Try again in a few minutes.", 429
             )
+        self._signing_in = True
         try:
             tokens = await self._call(self._link.sign_in, email, password)
         except SignInRejected:
@@ -192,6 +194,8 @@ class LitterService:
             log.warning("litter sign-in failed: %s", type(error).__name__)
             self._record("sign_in", origin, None, "failed")
             raise LitterError(UNREACHABLE, 502) from None
+        finally:
+            self._signing_in = False
         try:
             self._store.save(tokens)
         except Exception as error:  # noqa: BLE001
@@ -337,6 +341,11 @@ class LitterService:
             log.warning("litter close failed: %s", type(error).__name__)
 
     def _save_tokens(self, tokens: Tokens) -> None:
+        # Nothing is saved while signed out or while a sign-in is in flight: the
+        # library fires its token event on login, before the robots load, and a
+        # sign-in that then fails must not leave a token file behind.
+        if not self._signed_in or self._signing_in:
+            return
         try:
             self._store.save(tokens)
         except Exception as error:  # noqa: BLE001 - a failed save must not break a poll

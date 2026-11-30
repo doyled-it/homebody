@@ -295,13 +295,42 @@ def test_start_picks_first_lr5_and_logs_when_several(caplog):
     assert run(lk.refresh_robot()) is not None
 
 
-def test_token_hook_fires_on_sign_in():
+def test_sign_in_returns_tokens_without_firing_the_hook_then_refreshes_do():
     lk, acct = link()
     got = []
     lk.on_tokens = got.append
     tokens = run(lk.sign_in(EMAIL, PASSWORD))
-    assert tokens == SAVED and got == [SAVED]
+    assert tokens == SAVED and got == []  # the service saves what sign_in returns
     assert acct.connected_with == (EMAIL, PASSWORD, True, True)
+    acct.callback(dict(SAVED))  # a later refresh
+    assert got == [SAVED]
+
+
+def test_a_sign_in_that_fails_after_the_login_step_fires_no_hook():
+    lk, acct = link()
+    got = []
+    lk.on_tokens = got.append
+
+    async def login_then_fail(**_):
+        acct.callback(dict(SAVED))  # the library fires on login, before robots load
+        raise RuntimeError("robots timed out")
+
+    acct.connect = login_then_fail
+    with pytest.raises(LitterError):
+        run(lk.sign_in(EMAIL, PASSWORD))
+    assert got == []
+
+
+def test_a_closed_session_cannot_save_tokens_late():
+    lk, acct = link()
+    got = []
+    lk.on_tokens = got.append
+    run(lk.start(SAVED))
+    got.clear()  # start itself refreshes tokens, which is fine
+    stale = acct.callback
+    run(lk.close())
+    stale(dict(SAVED))  # an in-flight refresh finishing after sign-out
+    assert got == []
 
 
 def test_sign_in_rejected_has_no_credentials_in_it(caplog):
