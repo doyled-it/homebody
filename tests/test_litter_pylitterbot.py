@@ -149,6 +149,11 @@ class StubAccount:
         if self.callback:
             self.callback(dict(SAVED))
 
+    async def load_robots(self, **extra):
+        self.load_robots_calls = [*getattr(self, "load_robots_calls", []), extra]
+        if getattr(self, "robots_after", None) is not None:
+            self.robots = self.robots_after
+
     async def load_pets(self):
         pass
 
@@ -223,6 +228,23 @@ def test_start_false_when_no_litter_robot_5(caplog):
     acct.robots = [Feeder(), Feeder()]
     assert run(lk.start(SAVED)) is False
     assert run(lk.refresh_robot()) is None
+
+
+def test_missing_robot_is_looked_for_again_on_the_next_polls():
+    """One failed fetch at start must not stick as "no robot" until a restart."""
+    lk, acct = link()
+    acct.robots = []
+    assert run(lk.start(SAVED)) is False
+    assert run(lk.refresh_robot()) is None  # still none: asked again, no crash
+    assert len(acct.load_robots_calls) == 1
+    assert acct.load_robots_calls[0]["robot_types"]
+    acct.robots_after = [LitterRobot5()]
+    read = run(lk.refresh_robot())
+    assert read is not None and read.status == "READY"
+    assert lk.has_robot is True
+    n = len(acct.load_robots_calls)
+    run(lk.refresh_robot())
+    assert len(acct.load_robots_calls) == n  # found: no more reloading
 
 
 def test_start_picks_first_lr5_and_logs_when_several(caplog):

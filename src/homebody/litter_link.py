@@ -99,6 +99,10 @@ class LitterLink(Protocol):
     # Called with the new token set after a sign-in or a refresh.
     on_tokens: Callable[[Tokens], None]
 
+    # True once a Litter-Robot 5 has been found on the account.
+    @property
+    def has_robot(self) -> bool: ...
+
     async def start(self, tokens: Tokens) -> bool:
         """Open a session from saved tokens and load the robots. False when no
         Litter-Robot 5 is on the account."""

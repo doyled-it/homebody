@@ -13,7 +13,7 @@ from homebody.litter_service import (
     LitterService,
 )
 from homebody.litter_tokens import TokenStore
-from litter_fakes import NOW, TOKENS, FakeLitterLink, act
+from litter_fakes import NOW, TOKENS, FakeLitterLink, act, robot
 
 
 class Clock:
@@ -185,6 +185,22 @@ def test_no_litter_robot_5_on_account(tmp_path, caplog):
             doc = h.service.snapshot()
             assert doc["robot"] is None and doc["cats"] == []
             assert doc["signed_in"] is True
+
+    run(go())
+
+
+def test_robot_that_appears_later_is_picked_up_without_a_restart(tmp_path):
+    async def go():
+        h = Harness(tmp_path)
+        h.link.has_robot = False
+        h.link.robot = None
+        async with h:
+            await h.until(lambda: h.service.snapshot()["link"]["error"] is not None)
+            assert h.service.snapshot()["robot"] is None
+            h.link.robot = robot()
+            h.clock.t += 301
+            await h.until(lambda: h.service.snapshot()["robot"] is not None)
+            assert h.service.snapshot()["link"]["ok"] is True
 
     run(go())
 

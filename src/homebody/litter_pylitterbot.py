@@ -129,12 +129,16 @@ class PylitterbotLink:
         except Exception as error:
             raise translate(error) from None
 
-    def _pick_robot(self) -> bool:
+    @property
+    def has_robot(self) -> bool:
+        return self._robot is not None
+
+    def _pick_robot(self, *, quiet: bool = False) -> bool:
         robots = [r for r in self._account.robots if type(r).__name__ == "LitterRobot5"]
         if len(robots) > 1:
             log.info("more than one Litter-Robot 5 on the account; using the first")
         self._robot = robots[0] if robots else None
-        if self._robot is None:
+        if self._robot is None and not quiet:
             log.info("no Litter-Robot 5 on the account")
         return self._robot is not None
 
@@ -192,6 +196,11 @@ class PylitterbotLink:
     # reads
 
     async def refresh_robot(self) -> RobotRead | None:
+        if self._robot is None and self._account is not None:
+            # A failed fetch at start leaves no robot; ask again on each poll (the
+            # service backs these polls off) instead of waiting for a restart.
+            await self._bounded(self._account.load_robots(robot_types=_robot_types()))
+            self._pick_robot(quiet=True)
         robot = self._robot
         if robot is None:
             return None
