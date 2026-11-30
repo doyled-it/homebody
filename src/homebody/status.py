@@ -45,6 +45,7 @@ def build_document(
     last_change: dict[str, Any] | None,
     settings: dict[str, Any],
     garage: dict[str, Any] | None = None,
+    litter: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "version": VERSION,
@@ -84,6 +85,7 @@ def build_document(
         ),
         "settings": dict(settings),
         "garage": garage,
+        "litter": litter,
     }
 
 

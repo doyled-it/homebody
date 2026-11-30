@@ -1,0 +1,100 @@
+{
+  "signed_in": true,
+  "link": {
+    "ok": true,
+    "last_seen": "2026-11-25T21:13:00Z",
+    "error": null
+  },
+  "robot": {
+    "model": "Litter-Robot 5",
+    "online": true,
+    "state": "ready",
+    "state_text": "Ready",
+    "drawer_percent": 72,
+    "drawer_full": false,
+    "litter_percent": 91,
+    "cat_detected": false,
+    "last_clean": "2026-11-25T20:24:00Z",
+    "cycles_today": 2,
+    "wait_minutes": 7,
+    "night_light": {
+      "mode": "auto",
+      "brightness": 60
+    },
+    "panel_lock": false,
+    "sleep": {
+      "on": true,
+      "start": "23:00",
+      "end": "07:00",
+      "varies": false,
+      "toggle_ok": true
+    },
+    "volume": 40
+  },
+  "cats": [
+    {
+      "id": "pet-1",
+      "name": "Tabby",
+      "weight_lb": 11.4,
+      "weights": [
+        {
+          "at": "2026-11-23T21:14:00Z",
+          "lb": 11.2
+        },
+        {
+          "at": "2026-11-24T21:14:00Z",
+          "lb": 11.3
+        },
+        {
+          "at": "2026-11-25T20:24:00Z",
+          "lb": 11.4
+        }
+      ],
+      "last_visit": "2026-11-25T20:22:20Z"
+    },
+    {
+      "id": "pet-2",
+      "name": "Smokey",
+      "weight_lb": 13.2,
+      "weights": [
+        {
+          "at": "2026-11-25T15:40:40Z",
+          "lb": 13.2
+        }
+      ],
+      "last_visit": "2026-11-25T15:40:40Z"
+    }
+  ],
+  "recent": [
+    {
+      "at": "2026-11-25T20:24:00Z",
+      "event": "clean",
+      "label": "Clean",
+      "cat": null
+    },
+    {
+      "at": "2026-11-25T20:22:20Z",
+      "event": "visit",
+      "label": "Visit",
+      "cat": "pet-1"
+    },
+    {
+      "at": "2026-11-25T18:44:00Z",
+      "event": "interrupted",
+      "label": "Interrupted",
+      "cat": null
+    },
+    {
+      "at": "2026-11-25T17:54:00Z",
+      "event": "clean",
+      "label": "Clean",
+      "cat": null
+    },
+    {
+      "at": "2026-11-25T15:40:40Z",
+      "event": "visit",
+      "label": "Visit",
+      "cat": "pet-2"
+    }
+  ]
+}

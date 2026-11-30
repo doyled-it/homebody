@@ -28,6 +28,7 @@ from typing import Any, Literal, Protocol
 from homebody import presence
 from homebody.config import GARAGE_GRACE_RANGE, GARAGE_LEFT_OPEN_RANGE
 from homebody.garage_commands import CommandError, CommandGate
+from homebody.litter_link import LitterError
 from homebody.people import PeopleError
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,10 @@ PEOPLE_PATHS = {
 GARAGE_INTENT = "/api/homebody/garage/intent"
 GARAGE_COMMAND = "/api/homebody/garage/command"
 GARAGE_PATHS = (GARAGE_INTENT, GARAGE_COMMAND)
+LITTER_SIGN_IN = "/api/homebody/litter/sign-in"
+LITTER_SIGN_OUT = "/api/homebody/litter/sign-out"
+LITTER_COMMAND = "/api/homebody/litter/command"
+LITTER_PATHS = (LITTER_SIGN_IN, LITTER_SIGN_OUT, LITTER_COMMAND)
 GUARD_HEADER = "x-snaphouse"
 ORIGIN_HEADER = "x-snaphouse-origin"
 ACCESS_EMAIL_HEADER = "cf-access-authenticated-user-email"
@@ -98,6 +103,25 @@ class GarageTarget(Protocol):
     def snapshot(self) -> dict | None: ...
 
     def actor_tag(self, email: str) -> str: ...
+
+
+class LitterTarget(Protocol):
+    # The cap on one litter request (the design says 25 s).
+    timeout_seconds: float
+
+    def snapshot(self) -> dict | None: ...
+
+    def actor_tag(self, email: str) -> str: ...
+
+    async def sign_in(
+        self, email: object, password: object, origin: str
+    ) -> dict[str, Any]: ...
+
+    async def sign_out(self, origin: str) -> None: ...
+
+    async def command(
+        self, action: object, value: object, origin: str, actor: str | None
+    ) -> None: ...
 
 
 class SettingsError(ValueError):
@@ -295,10 +319,67 @@ async def handle_garage(
     return 200, daemon.publish()
 
 
+async def handle_litter(
+    target: LitterTarget | None,
+    daemon: SettingsTarget,
+    method: str,
+    path: str,
+    headers: Mapping[str, str],
+    body: bytes,
+) -> Response:
+    """The three litter endpoints. Errors carry ``LitterError.status``.
+
+    Sign-in and sign-out are for the home network only. A tunnel command needs
+    the Cloudflare Access email, of which only a short tag goes on.
+    """
+    if target is None or path not in LITTER_PATHS:
+        return 404, {"error": "Not found."}
+    if method != "POST":
+        return 405, {"error": "Use POST here."}
+    if headers.get(GUARD_HEADER) != "1":
+        return 403, {"error": "Missing the X-Snaphouse header."}
+    origin = origin_of(headers)
+    actor = None
+    if path == LITTER_COMMAND:
+        if origin == "tunnel":
+            email = headers.get(ACCESS_EMAIL_HEADER, "")
+            if not email.strip():
+                return 403, {"error": "Sign in again to control the litter box."}
+            actor = target.actor_tag(email.strip())
+    elif origin != "home":
+        return 403, {"error": "Do this from the home Wi-Fi."}
+    if path == LITTER_SIGN_OUT and not body.strip():
+        parsed: dict[str, Any] | Response = {}
+    else:
+        allowed = {
+            LITTER_SIGN_IN: ("email", "password"),
+            LITTER_SIGN_OUT: (),
+            LITTER_COMMAND: ("action", "value"),
+        }[path]
+        parsed = _json_object(body, allowed)
+    if isinstance(parsed, tuple):
+        return parsed
+    try:
+        if path == LITTER_SIGN_IN:
+            return 200, await target.sign_in(
+                parsed.get("email"), parsed.get("password"), origin
+            )
+        if path == LITTER_SIGN_OUT:
+            await target.sign_out(origin)
+        else:
+            await target.command(
+                parsed.get("action"), parsed.get("value"), origin, actor
+            )
+    except LitterError as error:
+        return error.status, {"error": error.reason}
+    return 200, daemon.publish()
+
+
 _REASONS = {
-    200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
-    405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large",
-    423: "Locked", 429: "Too Many Requests", 503: "Service Unavailable",
+    200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
+    404: "Not Found", 405: "Method Not Allowed", 409: "Conflict",
+    413: "Payload Too Large", 423: "Locked", 429: "Too Many Requests",
+    500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable",
     504: "Gateway Timeout",
 }
 
@@ -340,7 +421,12 @@ async def _read_request(
     return parts[0], parts[1].split("?", 1)[0], headers, int(length)
 
 
-def _serve_one(target: SettingsTarget, lookup: Lookup, garage: GarageTarget | None):
+def _serve_one(
+    target: SettingsTarget,
+    lookup: Lookup,
+    garage: GarageTarget | None,
+    litter: LitterTarget | None = None,
+):
     async def connection(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
@@ -365,6 +451,10 @@ def _serve_one(target: SettingsTarget, lookup: Lookup, garage: GarageTarget | No
                 if path in GARAGE_PATHS:
                     code, document = await _garage_request(
                         target, garage, method, path, headers, body
+                    )
+                elif path in LITTER_PATHS:
+                    code, document = await _litter_request(
+                        target, litter, method, path, headers, body
                     )
                 else:
                     code, document = handle(
@@ -400,12 +490,32 @@ async def _garage_request(
         return 504, {"error": "The garage did not answer in time. Check the card."}
 
 
+async def _litter_request(
+    target: SettingsTarget,
+    litter: LitterTarget | None,
+    method: str,
+    path: str,
+    headers: Mapping[str, str],
+    body: bytes,
+) -> Response:
+    if litter is None:
+        return await handle_litter(None, target, method, path, headers, body)
+    try:
+        async with asyncio.timeout(litter.timeout_seconds):
+            return await handle_litter(litter, target, method, path, headers, body)
+    except TimeoutError:
+        return 504, {"error": "Whisker did not answer in time. Check the card."}
+
+
 async def start(
     target: SettingsTarget,
     host: str,
     port: int,
     lookup: Lookup = presence.neighbour_mac,
     garage: GarageTarget | None = None,
+    litter: LitterTarget | None = None,
 ) -> asyncio.Server:
     """Listen for requests; the caller closes the returned server."""
-    return await asyncio.start_server(_serve_one(target, lookup, garage), host, port)
+    return await asyncio.start_server(
+        _serve_one(target, lookup, garage, litter), host, port
+    )

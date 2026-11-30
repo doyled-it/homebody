@@ -112,3 +112,13 @@ def test_disk_error_is_swallowed_and_logged(tmp_path, caplog):
         assert log.recent() == []
     finally:
         os.chmod(target, 0o700)
+
+
+def test_litter_entries_have_a_kind_and_no_door_key(tmp_path):
+    log = AuditLog(tmp_path, lambda: 1000.0)
+    log.record("clean", origin="tunnel", actor="ab12", result="ok", kind="litter")
+    line = json.loads(log.path.read_text().splitlines()[0])
+    assert line["kind"] == "litter" and line["actor"] == "ab12"
+    assert line["event"] == "clean" and line["result"] == "ok"
+    assert "door" not in line
+    assert log.recent() == []  # the door history ignores litter lines

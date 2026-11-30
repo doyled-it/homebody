@@ -51,6 +51,18 @@ node_id = 0
 # port = 8783
 
 #
+# The litter box module (src/homebody/litter*.py), for a Whisker Litter-Robot 5.
+# Leave [litter] out and the module is off; "enabled = false" turns it off again
+# without deleting the section. There are no credentials here, and any other
+# key is refused (the module turns off and logs the key's name, never a value).
+# You sign in once from the house page (Settings, home Wi-Fi only). homebody then
+# keeps only the sign-in tokens, in the state dir (litter-tokens.json, mode 0600),
+# and never the password. Sign out on the page deletes the tokens.
+#
+# [litter]
+# enabled = true
+
+#
 # The garage door module (src/homebody/garage*.py). Leave [garage] out and the
 # module is off. A bad [garage] turns only the garage off and logs why (the
 # field, never its value). The board's host, its encryption key, the ntfy

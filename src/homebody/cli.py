@@ -27,6 +27,7 @@ from homebody import (
     config,
     daemon,
     garage_service,
+    litter_service,
     matter,
     presence,
 )
@@ -116,18 +117,26 @@ async def _serve_async(
     *,
     build_daemon: Callable[..., daemon.Daemon] = daemon.build,
     link_factory: Callable[[Any], Any] | None = None,
+    litter_link_factory: Callable[[Any], Any] | None = None,
     on_started: Callable[[asyncio.Server | None, daemon.Daemon], None] | None = None,
 ) -> None:
-    """Run the daemon, the settings API and (when configured) the garage until
-    ``stop``. The garage is its own task, so nothing in it can hold up a tick."""
+    """Run the daemon, the settings API and (when configured) the garage and the
+    litter box until ``stop``. Each is its own task, so nothing in them can hold
+    up a tick."""
     override = os.environ.get("HOMEBODY_MATTER_URL")
     service = build_daemon(settings, url=override)
     garage = garage_service.build(settings, service, link_factory=link_factory)
     if garage is not None:
         service.attach_garage(garage.snapshot)
-    server = await _start_api(service, settings.api_port, garage)
+    litter = litter_service.build(settings, service, link_factory=litter_link_factory)
+    if litter is not None:
+        service.attach_litter(litter.snapshot)
+    server = await _start_api(service, settings.api_port, garage, litter)
     garage_task = (
         asyncio.create_task(garage.run(stop)) if garage is not None else None
+    )
+    litter_task = (
+        asyncio.create_task(litter.run(stop)) if litter is not None else None
     )
     if on_started is not None:
         on_started(server, service)
@@ -137,6 +146,8 @@ async def _serve_async(
         stop.set()
         if garage_task is not None:
             await _stop_garage(garage_task)
+        if litter_task is not None:
+            await _stop_task(litter_task, "litter")
         if server is not None:
             server.close()
             await server.wait_closed()
@@ -144,24 +155,34 @@ async def _serve_async(
 
 async def _stop_garage(task: asyncio.Task[None]) -> None:
     """Let the garage task finish after ``stop``; cancel it if it does not."""
+    await _stop_task(task, "garage")
+
+
+async def _stop_task(task: asyncio.Task[None], name: str) -> None:
     try:
         await asyncio.wait_for(task, GARAGE_STOP_SECONDS)
     except asyncio.CancelledError:
         raise
     except BaseException:
-        logging.getLogger(__name__).warning("garage task did not stop cleanly")
+        logging.getLogger(__name__).warning("%s task did not stop cleanly", name)
 
 
 async def _start_api(
     service: daemon.Daemon,
     port: int,
     garage: garage_service.GarageService | None = None,
+    litter: litter_service.LitterService | None = None,
 ) -> asyncio.Server | None:
     """Start the settings API on loopback. Presence control matters more than
     the API, so a port that cannot be bound is logged and the loop runs anyway."""
     try:
         return await api.start(
-            service, "127.0.0.1", port, presence.neighbour_mac, garage=garage
+            service,
+            "127.0.0.1",
+            port,
+            presence.neighbour_mac,
+            garage=garage,
+            litter=litter,
         )
     except OSError:
         logging.getLogger(__name__).exception(

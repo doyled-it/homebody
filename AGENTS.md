@@ -48,6 +48,11 @@ src/homebody/
   garage_service.py  the supervised garage task and its build() from config
   notify.py          the ntfy client (one POST per alert, bounded retries)
   audit.py           garage-audit.log: JSON lines, rotated, actor tags only
+  litter_link.py       Whisker link types, errors and the LitterLink Protocol
+  litter_pylitterbot.py the only module that imports pylitterbot (the adapter)
+  litter_tokens.py     the token file (litter-tokens.json, 0600, atomic)
+  litter.py            pure model: state mapping, the litter document, command table
+  litter_service.py    the supervised litter task: poll, backoff, sign-in, commands
 deploy/
   install.sh    root installer: user, config, dirs, uv venv, verify, last-good
   update.sh     self-update from main with a verify step and last-good fallback
@@ -246,6 +251,128 @@ tunnel is limited to 1 command per 10 s and 6 per hour, intents are capped at 10
 minute per caller, and a remote command sends an ntfy note first. ntfy buttons are `view` links only. The state is
 `unknown` whenever the link is down or no state has arrived since connect;
 `closed` is never shown without a live link.
+
+## Litter box
+
+The litter module shows and controls a Whisker Litter-Robot 5 through Whisker's
+cloud, through the unofficial `pylitterbot` library (pinned `==2025.9.0` in
+`pyproject.toml`; Whisker can break it at any time, so the module fails soft). It
+is off unless `[litter]` is in `local.toml`; the section holds only an `enabled`
+flag and any other key turns the module off and logs the key name. The full
+design is `docs/superpowers/specs/2026-11-25-litter-robot-design.md`.
+
+Only `litter_pylitterbot.py` imports the library, behind the `LitterLink`
+Protocol in `litter_link.py`. Tests never touch the network: they use
+`tests/litter_fakes.py` (`FakeLitterLink`), and the adapter is tested against a
+stubbed `Account`. A test fails if any other module imports pylitterbot.
+
+Isolation rule, as for the garage: a litter failure must never stop climate or the
+garage. `litter_service.LitterService` is its own asyncio task, started beside the
+daemon in `cli._serve_async`. It never runs in `Daemon.tick`, imports no climate,
+garage, daemon, audit or status module at top level (a test pins this), holds only
+its own private lock around link calls, and reaches the daemon through
+`request_publish` alone. Its supervisor logs the exception type only and restarts
+with a backoff of 5 s doubling to 5 min. Every link call has a 20 s adapter
+timeout and a 30 s service cap.
+
+Credentials: the password exists only as an argument to `sign_in`. The adapter and
+service turn every library error into a fixed sentence (`LitterError`), raised
+with `from None`, so the library's text (which can echo what was sent) never
+reaches a log, the audit log, a response or the token file. Only the token set
+(access, id, refresh) is kept, in `state_dir/litter-tokens.json`, mode 0600,
+written atomically; a missing, damaged, wrong-shape or too-open file means signed
+out. A rejected token clears the file and the status reads `signed_in: false`
+with no retry loop. Sign out deletes the file.
+
+Only Whisker refusing the credentials clears the tokens: Cognito's
+`NotAuthorizedException` on a refresh (found through `__cause__` or
+`__context__`: pylitterbot's own handler raises a `KeyError` while formatting the
+error, so the Cognito error is only the context), or a 401/403 from the robot API that still fails after one
+forced `refresh_tokens(ignore_unexpired=True)`. A throttle, a 5xx, a network error
+or any other failure is a 502 with backoff and the tokens stay. A sign-in saves
+nothing until it completes (the library fires its token event on login, before the
+robots load), and a late token save from a session that was signed out or closed
+is dropped (a generation number in the adapter and in the service; a poll that
+started under an older session discards its results). A 401 or 403 from the pets or activity calls (other
+hosts than the robot API) is soft: the old pets or activity stay, one line with the
+exception type is logged per state change, and tokens are never cleared; pets are
+loaded by their own call, not at sign-in, so they cannot make a sign-in fail.
+
+Polling: the robot and the activity feed every 30 s, the pet profiles every 15
+minutes. A failure backs off through 30 s, 60 s, 120 s, 300 s (then stays at 300
+s) and logs one line when the link goes down and one when it recovers. Stale robot
+values stay in the document, with `link.ok` false and `link.last_seen`. If the
+account has no Litter-Robot 5 the document has `robot: null` and the link error
+says so, and each later poll asks the library for the robots again (so a failed
+fetch at start heals without a restart); with several, the first is used and
+logged. Only the Litter-Robot 5 type is ever fetched.
+
+Library logs: `litter_pylitterbot` sets `pylitterbot`, `pycognito`, `botocore`,
+`boto3` and `urllib3` to CRITICAL, because they log raw error text, request URLs
+(with the robot serial) and payloads at ERROR. A test triggers a refused command
+and a failed sign-in and checks none of it reaches the log.
+
+Status: the `litter` key of `homebody.json` (null when the module is off). Its
+shape is `tests/fixtures/litter_status_sample.json` (invented values; snaphouse
+byte-copies it, so change them together). Every key is always present, null when
+unknown; the robot serial and name are never published. `volume` is null when the
+robot sent no sound settings. `state` is one of ready, cleaning, cat_detected,
+drawer_full, paused, fault, offline, unknown (`litter._STATE_OF` maps each
+pylitterbot `LitterBoxStatus`; a test checks every member). `cycles_today` counts
+`CYCLE_COMPLETED` activities since midnight in the robot's timezone. Weights per
+cat come from the weight history, else the `PET_VISIT` activities (`petWeight`
+is hundredths of a pound), else the single last reading; a profile weight is never
+shown as a reading. `sleep` is `{on, start, end, varies, toggle_ok}`: the shared
+window of the enabled days, or `varies`; `toggle_ok` is true only when all seven
+days share one enabled flag. The library's sleep toggle sets every day to the one
+value, so on a weekdays-only schedule off then on would enable the weekend; then
+`sleep_mode` is refused with 409 (`Sleep mode differs by day ...`, checked in the
+service and again in the adapter) and the card shows the schedule read-only. With no schedule at all the refusal says the robot has
+no sleep schedule to switch.
+`wait_minutes`, the night light brightness and mode and `volume` are null when
+their settings block is missing from the payload (an offline robot).
+
+Endpoints (POST, loopback, `X-Snaphouse: 1`, 64 KB body cap, 25 s cap):
+
+- `/api/homebody/litter/sign-in` `{email, password}`: home origin only (403 from
+  the tunnel); 200 `{robot: bool}`, 401 `Whisker did not accept that sign-in`, 429
+  past 5 attempts in 10 minutes.
+- `/api/homebody/litter/sign-out`: home origin only; answers the status document.
+- `/api/homebody/litter/command` `{action, value}`: answers the status document.
+  Actions and values are validated exactly: `clean` and `reset_drawer` (no value),
+  `night_light_mode` (on, off, auto), `night_light_brightness` (0 to 100),
+  `panel_lock` (bool), `sleep_mode` (bool, keeps the schedule), `wait_time` (3, 7,
+  15, 25, 30), `volume` (0 to 100); a bool is never accepted where an int is wanted.
+  A tunnel command needs `Cf-Access-Authenticated-User-Email` (only a four
+  character HMAC tag is kept). Statuses: 400 invalid, 401 sign-in lapsed, 409
+  signed out or the box is offline, 429 over 10 commands a minute (all origins),
+  502 Whisker refused, 504 timed out (the control stays pending until the next poll
+  settles it). Nothing is retried. A command answers once Whisker accepts it and
+  then makes the next poll due at once, instead of waiting for it; sign-in does the
+  same. A command has its own 22 s deadline (lock wait plus the Whisker call),
+  below the 25 s API cap, so the service records a timeout first; if the API cap
+  does cut one off, the audit line says `cancelled`.
+
+Audit: sign-in, sign-out and commands go to `garage-audit.log` as `kind: litter`
+lines (event, origin, actor tag, result such as ok, refused, timeout, limited or
+cancelled; no email, no address, no password).
+
+Files in `state_dir` for the litter module: `litter-tokens.json` only. Outbound
+hosts from the hub: `ub.prod.iothings.site` (robot, commands, activity),
+`pet-profile.iothings.site` (pets and weights) and AWS Cognito's sign-in endpoint
+(`cognito-idp.us-east-1.amazonaws.com`). The homebody unit has no firewall, as it
+already sends ntfy requests, so no network change is needed.
+
+Known limit: pycognito runs its calls on the event loop's default thread pool,
+which the presence probe also uses. `asyncio.timeout` frees the coroutine but not
+the thread, and boto's own timeouts can keep one busy for minutes. With the poll
+backoff that is a few threads at worst, so presence is not starved in practice.
+Giving the presence probe its own small executor would remove the overlap.
+
+Dependency weight: `pylitterbot` adds 23 packages (boto3, botocore, pycognito,
+pyjwt and aiohttp's own dependencies among them) and about 36 MB to the
+`--no-dev` venv on macOS (32 MB to 68 MB). `deploy/verify.sh` also imports
+pylitterbot, so a bad install fails the update and falls back to last-good.
 
 ## The Python pin
 

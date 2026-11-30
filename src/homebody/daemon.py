@@ -163,11 +163,12 @@ class Daemon:
         self._reading: matter.ThermostatState | None = None
         self._next_status_read = 0.0
         self._garage_source: Callable[[], dict[str, Any] | None] | None = None
+        self._litter_source: Callable[[], dict[str, Any] | None] | None = None
         self._publish_requested = asyncio.Event()
 
     def request_publish(self) -> None:
-        """Ask ``run`` to publish early (the garage calls this when the door
-        changes). It only sets an event; no tick runs."""
+        """Ask ``run`` to publish early (the garage and litter services call this
+        when something changes). It only sets an event; no tick runs."""
         self._publish_requested.set()
 
     def attach_garage(self, source: Callable[[], dict[str, Any] | None]) -> None:
@@ -181,6 +182,19 @@ class Daemon:
             return self._garage_source()
         except Exception as error:
             log.warning("garage status failed (%s)", type(error).__name__)
+            return None
+
+    def attach_litter(self, source: Callable[[], dict[str, Any] | None]) -> None:
+        """Give the document its ``litter`` value; ``source`` may raise."""
+        self._litter_source = source
+
+    def _litter_document(self) -> dict[str, Any] | None:
+        if self._litter_source is None:
+            return None
+        try:
+            return self._litter_source()
+        except Exception as error:
+            log.warning("litter status failed (%s)", type(error).__name__)
             return None
 
     def garage_settings(self) -> GarageSettings:
@@ -255,6 +269,7 @@ class Daemon:
             last_change=last_change,
             settings={k: settings[k] for k in SETTING_KEYS[1:]},
             garage=self._garage_document(),
+            litter=self._litter_document(),
         )
 
     def publish(self) -> dict[str, Any]:
