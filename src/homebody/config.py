@@ -74,6 +74,14 @@ class GarageConfig:
 
 
 @dataclass(frozen=True)
+class LitterConfig:
+    """The litter module switch. There are no credentials here, ever: the Whisker
+    login is entered on the page and only its tokens are kept (in the state dir)."""
+
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class Config:
     people: tuple[Person, ...] = ()
     comfort_f: int = 72
@@ -91,6 +99,9 @@ class Config:
     # naming the field, never a value).
     garage: GarageConfig | None = None
     garage_error: str | None = None
+    # None when [litter] is absent, disabled or invalid; litter_error says why.
+    litter: LitterConfig | None = None
+    litter_error: str | None = None
 
     @property
     def enabled_people(self) -> tuple[Person, ...]:
@@ -222,6 +233,20 @@ def _garage(raw: Any) -> GarageConfig:
     )
 
 
+def _litter(raw: Any) -> LitterConfig | None:
+    table = _table(raw, "litter")
+    for key in table:
+        if key != "enabled":
+            raise ConfigError(
+                f"litter {key}: not a setting (the Whisker login is entered on "
+                "the page, never in this file)"
+            )
+    enabled = table.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError("litter enabled: must be true or false")
+    return LitterConfig(enabled=enabled)
+
+
 def parse(text: str) -> Config:
     try:
         data = tomllib.loads(text)
@@ -255,9 +280,18 @@ def parse(text: str) -> Config:
         except ConfigError as exc:
             garage_error = f"{exc}."
             log.warning("garage disabled: %s", garage_error)
+    litter, litter_error = None, None
+    if "litter" in data:
+        try:
+            litter = _litter(data["litter"])
+        except ConfigError as exc:
+            litter_error = f"{exc}."
+            log.warning("litter disabled: %s", litter_error)
     return Config(
         garage=garage,
         garage_error=garage_error,
+        litter=litter,
+        litter_error=litter_error,
         people=people,
         comfort_f=_int(climate.get("comfort_f"), "comfort_f", 72),
         away_f=_int(climate.get("away_f"), "away_f", 82),

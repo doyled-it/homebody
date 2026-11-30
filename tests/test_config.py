@@ -320,3 +320,50 @@ def test_example_file_parses_and_holds_only_placeholders():
     assert not re.search(r"\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b", text, re.I)
     assert set(re.findall(r"\d+\.\d+\.\d+\.\d+", text)) <= {"127.0.0.1"}
     assert "@" not in text
+
+
+# The litter module
+
+
+def test_litter_absent_means_off_without_error():
+    cfg = config.parse("")
+    assert cfg.litter is None and cfg.litter_error is None
+
+
+def test_litter_section_turns_the_module_on_and_enabled_can_turn_it_off():
+    assert config.parse("[litter]\n").litter == config.LitterConfig(enabled=True)
+    assert config.parse("[litter]\nenabled = false\n").litter.enabled is False
+
+
+@pytest.mark.parametrize(
+    ("body", "field"),
+    [
+        ('enabled = "yes"', "enabled"),
+        ('email = "x@example.invalid"', "email"),
+        ('password = "SECRET-VALUE"', "password"),
+        ('token = "SECRET-VALUE"', "token"),
+    ],
+)
+def test_bad_litter_turns_only_the_module_off_and_never_echoes_a_value(
+    body, field, caplog
+):
+    cfg = config.parse(f"[litter]\n{body}\n")
+    assert cfg.litter is None
+    assert field in cfg.litter_error
+    assert "SECRET-VALUE" not in cfg.litter_error + caplog.text
+    assert cfg.comfort_f == 72  # the rest of the config still loads
+
+
+def test_litter_must_be_a_table():
+    cfg = config.parse('litter = "on"\n')
+    assert cfg.litter is None and cfg.litter_error
+
+
+def test_example_file_documents_litter_without_credentials():
+    text = (Path(__file__).parent.parent / "local.example.toml").read_text()
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln == "# [litter]")
+    assert lines[start + 1] == "# enabled = true"
+    cfg = config.parse("[litter]\nenabled = true\n")
+    assert cfg.litter is not None and cfg.litter_error is None
+    assert config.parse(text).litter is None  # commented out: off by default

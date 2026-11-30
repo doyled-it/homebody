@@ -11,7 +11,7 @@ from homebody.presence import PersonStatus
 
 KEYS = {
     "version", "updated", "enabled", "occupied", "people", "thermostat",
-    "override", "last_change", "settings", "garage",
+    "override", "last_change", "settings", "garage", "litter",
 }
 SETTINGS = {"comfort_f": 72, "away_f": 82, "away_minutes": 20}
 
@@ -248,3 +248,8 @@ def test_recent_keeps_the_last_ten_newest_last():
     built = status.build_garage(model, GarageSettings(), recent, {}, clock())
     assert len(built["recent"]) == 10
     assert built["recent"][-1]["at"] == "2026-11-14T17:13:00Z"
+
+
+def test_document_has_litter_null_by_default_and_carries_a_block():
+    assert doc()["litter"] is None
+    assert doc(litter={"signed_in": False})["litter"] == {"signed_in": False}

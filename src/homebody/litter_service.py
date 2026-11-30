@@ -15,7 +15,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from homebody import litter
 from homebody.litter_link import (
@@ -28,7 +28,11 @@ from homebody.litter_link import (
     SignInRejected,
     Tokens,
 )
-from homebody.litter_tokens import TokenStore
+from homebody.litter_tokens import FILE_NAME, TokenStore
+
+if TYPE_CHECKING:
+    from homebody.config import Config
+    from homebody.daemon import Daemon
 
 log = logging.getLogger(__name__)
 
@@ -430,3 +434,38 @@ class LitterService:
             self._request_publish()
         except Exception as error:  # noqa: BLE001
             log.warning("litter publish request failed: %s", type(error).__name__)
+
+
+def build(
+    config: Config,
+    daemon: Daemon,
+    *,
+    link_factory: Callable[[Any], LitterLink] | None = None,
+) -> LitterService | None:
+    """The real service, or None when the module is off or cannot start."""
+    litter_config = config.litter
+    if litter_config is None or not litter_config.enabled:
+        if config.litter_error:
+            log.warning("litter is off: %s", config.litter_error)
+        return None
+    try:
+        link = (link_factory or _default_link)(litter_config)
+        from homebody.audit import AuditLog  # the shared audit file; imported lazily
+
+        return LitterService(
+            link=link,
+            store=TokenStore(config.state_dir / FILE_NAME),
+            audit=AuditLog(config.state_dir, time.time),
+            request_publish=daemon.request_publish,
+            clock=time.time,
+        )
+    except Exception as error:  # noqa: BLE001 - a module that cannot start stays off
+        log.warning("litter could not be built: %s", type(error).__name__)
+        return None
+
+
+def _default_link(_config: Any) -> LitterLink:
+    """The pylitterbot adapter, imported only here so tests never load it."""
+    from homebody.litter_pylitterbot import PylitterbotLink
+
+    return PylitterbotLink()

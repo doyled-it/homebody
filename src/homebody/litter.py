@@ -14,7 +14,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from homebody.litter_link import ActivityRead, PetRead, RobotRead, SleepDay
-from homebody.status import iso
+
+
+def iso(timestamp: float) -> str:
+    """UTC ISO 8601 with a Z, whole seconds, as in the rest of the document."""
+    return datetime.fromtimestamp(int(timestamp), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
 
 STATES = frozenset(
     {
