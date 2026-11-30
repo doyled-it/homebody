@@ -1,0 +1,301 @@
+"""The Whisker adapter: the only module that imports pylitterbot.
+
+It implements ``LitterLink`` over pylitterbot's ``Account``. Every call runs
+under a timeout. Errors leave this module as ``LitterError`` with a fixed
+sentence: the library's own message is never passed on, since it can echo what
+was sent. The password is a local argument to ``sign_in`` and is not kept.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import datetime, time
+from typing import Any
+
+from homebody.litter_link import (
+    REFUSED,
+    ActivityRead,
+    LitterError,
+    LitterTimeout,
+    PetRead,
+    RobotRead,
+    SignInRejected,
+    SleepDay,
+    Tokens,
+    WeightReading,
+)
+
+log = logging.getLogger(__name__)
+
+CALL_TIMEOUT = 20.0
+ACTIVITY_LIMIT = 100
+WEIGHT_LIMIT = 50
+_AUTH_CODES = {
+    "NotAuthorizedException",
+    "UserNotFoundException",
+    "PasswordResetRequiredException",
+}
+_UNREACHABLE = "Whisker could not be reached."
+
+AccountFactory = Callable[[Tokens | None, Callable[[Any], None]], Any]
+
+
+def _default_factory(token: Tokens | None, callback: Callable[[Any], None]) -> Any:
+    from pylitterbot import Account
+
+    return Account(token=token, token_update_callback=callback)
+
+
+def translate(error: BaseException) -> LitterError:
+    """Map anything the library raises onto a ``LitterError`` with a fixed text."""
+    if isinstance(error, LitterError):
+        return error
+    if isinstance(error, TimeoutError):
+        return LitterTimeout()
+    code = getattr(error, "response", None)
+    code = code.get("Error", {}).get("Code") if isinstance(code, dict) else None
+    if (
+        type(error).__name__ == "LitterRobotLoginException"
+        or code in _AUTH_CODES
+        or getattr(error, "status", None) in (401, 403)
+    ):
+        return SignInRejected()
+    return LitterError(_UNREACHABLE, 502)
+
+
+def _minutes(value: time | int | None) -> int:
+    if isinstance(value, time):
+        return value.hour * 60 + value.minute
+    return int(value or 0)
+
+
+def _stamp(value: Any) -> float | None:
+    if isinstance(value, datetime):
+        return value.timestamp()
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+class PylitterbotLink:
+    def __init__(
+        self,
+        *,
+        account_factory: AccountFactory | None = None,
+        timeout: float = CALL_TIMEOUT,
+    ) -> None:
+        self._factory = account_factory or _default_factory
+        self._timeout = timeout
+        self._account: Any = None
+        self._robot: Any = None
+        self.on_tokens: Callable[[Tokens], None] = lambda _t: None
+
+    # session
+
+    def _tokens_changed(self, tokens: Any) -> None:
+        if isinstance(tokens, dict) and tokens:
+            try:
+                self.on_tokens({k: v for k, v in tokens.items() if isinstance(v, str)})
+            except Exception as error:  # noqa: BLE001 - saving must not break a poll
+                log.warning("litter token hook failed: %s", type(error).__name__)
+
+    async def _bounded(self, awaitable: Awaitable[Any]) -> Any:
+        try:
+            async with asyncio.timeout(self._timeout):
+                return await awaitable
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise translate(error) from None
+
+    def _pick_robot(self) -> bool:
+        robots = [r for r in self._account.robots if type(r).__name__ == "LitterRobot5"]
+        if len(robots) > 1:
+            log.info("more than one Litter-Robot 5 on the account; using the first")
+        self._robot = robots[0] if robots else None
+        if self._robot is None:
+            log.info("no Litter-Robot 5 on the account")
+        return self._robot is not None
+
+    async def start(self, tokens: Tokens) -> bool:
+        await self.close()
+        account = self._factory(tokens, self._tokens_changed)
+        self._account = account
+        try:
+            await self._bounded(account.connect(load_robots=True, load_pets=True))
+        except LitterError:
+            await self.close()
+            raise
+        return self._pick_robot()
+
+    async def sign_in(self, email: str, password: str) -> Tokens:
+        await self.close()
+        account = self._factory(None, self._tokens_changed)
+        self._account = account
+        try:
+            await self._bounded(
+                account.connect(
+                    username=email, password=password, load_robots=True, load_pets=True
+                )
+            )
+        except LitterError:
+            await self.close()
+            raise
+        tokens = account.session.tokens
+        if not tokens:
+            await self.close()
+            raise SignInRejected()
+        self._pick_robot()
+        return {k: v for k, v in tokens.items() if isinstance(v, str)}
+
+    async def close(self) -> None:
+        account, self._account, self._robot = self._account, None, None
+        if account is None:
+            return
+        try:
+            async with asyncio.timeout(self._timeout):
+                await account.disconnect()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            log.warning("litter close failed: %s", type(error).__name__)
+
+    # reads
+
+    async def refresh_robot(self) -> RobotRead | None:
+        robot = self._robot
+        if robot is None:
+            return None
+        await self._bounded(robot.refresh())
+        return self._read(robot)
+
+    @staticmethod
+    def _read(robot: Any) -> RobotRead:
+        status = robot.status
+        mode = robot.night_light_mode
+        schedule = robot.sleep_schedule
+        days = tuple(
+            SleepDay(
+                int(getattr(d.day, "value", d.day)),
+                bool(d.is_enabled),
+                _minutes(d.sleep_time),
+                _minutes(d.wake_time),
+            )
+            for d in (schedule.days if schedule is not None else ())
+        )
+        data = getattr(robot, "_data", None)
+        has_sound = isinstance(data, dict) and isinstance(
+            data.get("soundSettings"), dict
+        )
+        cat = robot.cat_detect
+        return RobotRead(
+            model=robot.model,
+            status=status.name,
+            status_text=robot.status_text,
+            online=bool(robot.is_online),
+            drawer_percent=round(robot.waste_drawer_level),
+            drawer_full=bool(robot.is_waste_drawer_full),
+            litter_percent=round(robot.litter_level),
+            cat_detected=bool(cat) and str(cat).lower() != "clear",
+            last_seen=_stamp(robot.last_seen),
+            wait_minutes=robot.clean_cycle_wait_time_minutes,
+            night_light_mode=None if mode is None else str(mode.value).lower(),
+            night_light_brightness=robot.night_light_brightness,
+            panel_lock=bool(robot.panel_lock_enabled),
+            sleep=days,
+            volume=int(robot.sound_volume) if has_sound else None,
+            timezone=robot.timezone,
+        )
+
+    async def refresh_pets(self) -> list[PetRead]:
+        if self._account is None:
+            return []
+        await self._bounded(self._account.load_pets())
+        out: list[PetRead] = []
+        for pet in self._account.pets:
+            readings: tuple[WeightReading, ...] = ()
+            try:
+                history = await self._bounded(pet.fetch_weight_history(WEIGHT_LIMIT))
+                readings = tuple(
+                    WeightReading(m.timestamp.timestamp(), float(m.weight))
+                    for m in history
+                )
+            except LitterError as error:
+                # An empty history is an error in the library; it is not fatal.
+                log.debug("pet weight history unavailable: %s", type(error).__name__)
+            except Exception as error:  # noqa: BLE001
+                log.debug("pet weight history unreadable: %s", type(error).__name__)
+            last = pet.last_weight_reading
+            out.append(
+                PetRead(
+                    str(pet.id),
+                    str(pet.name),
+                    readings,
+                    None if last is None else float(last),
+                )
+            )
+        return out
+
+    async def activity(self) -> list[ActivityRead]:
+        if self._robot is None:
+            return []
+        raw = await self._bounded(self._robot.get_activities(limit=ACTIVITY_LIMIT))
+        out: list[ActivityRead] = []
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            at = _stamp(item.get("timestamp"))
+            kind = item.get("type")
+            if at is None or not isinstance(kind, str):
+                continue
+            ids = item.get("petIds")
+            weight = item.get("petWeight")
+            out.append(
+                ActivityRead(
+                    at,
+                    kind,
+                    tuple(str(i) for i in ids) if isinstance(ids, list) else (),
+                    weight / 100
+                    if kind == "PET_VISIT" and isinstance(weight, int | float)
+                    else None,
+                )
+            )
+        return out
+
+    # controls
+
+    async def command(self, name: str, value: object) -> None:
+        robot = self._robot
+        if robot is None:
+            raise LitterError("No Litter-Robot 5 is connected.", 502)
+        call = self._call_for(robot, name, value)
+        result = await self._bounded(call)
+        if result is not True:
+            raise LitterError(REFUSED, 502)
+
+    @staticmethod
+    def _call_for(robot: Any, name: str, value: object) -> Awaitable[Any]:
+        if name == "clean":
+            return robot.start_cleaning()
+        if name == "reset_drawer":
+            return robot.reset_waste_drawer()
+        if name == "night_light_mode":
+            from pylitterbot.enums import NightLightMode
+
+            return robot.set_night_light_mode(NightLightMode[str(value).upper()])
+        if name == "night_light_brightness":
+            return robot.set_night_light_brightness(value)
+        if name == "panel_lock":
+            return robot.set_panel_lockout(value)
+        if name == "sleep_mode":
+            return robot.set_sleep_mode(value)
+        if name == "wait_time":
+            return robot.set_wait_time(value)
+        if name == "volume":
+            return robot.set_volume(value)
+        raise LitterError("Unknown litter action.", 400)

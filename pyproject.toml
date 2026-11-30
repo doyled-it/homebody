@@ -15,6 +15,7 @@ dependencies = [
     # it. See AGENTS.md ("The Matter controller").
     "python-matter-server[server]>=8.1 ; sys_platform == 'linux'",
     "aioesphomeapi>=44.19.0",
+    "pylitterbot==2025.9.0",
 ]
 
 [project.scripts]
