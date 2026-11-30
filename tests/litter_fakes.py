@@ -72,6 +72,8 @@ class FakeLitterLink:
         self.tokens_before_error = False
         self.release: asyncio.Event | None = None
         self.tokens_on_refresh = False
+        self.strict_session = False  # model the adapter: sign_in closes the session
+        self.open = False
         self.release_activity: asyncio.Event | None = None
         self.start_error: Exception | None = None
         self.robot_error: Exception | None = None
@@ -91,16 +93,20 @@ class FakeLitterLink:
         self.started_with = tokens
         if self.start_error is not None:
             raise self.start_error
+        self.open = True
         return self.has_robot
 
     async def sign_in(self, email: str, password: str) -> Tokens:
         await self._gate("sign_in")
+        if self.strict_session:
+            self.open = False  # the adapter closes the live session first
         if self.tokens_before_error:
             self.on_tokens(dict(TOKENS))  # the library fires on login, before robots
         if self.sign_in_error is not None:
             raise self.sign_in_error
         if password != "correct-horse":
             raise SignInRejected()
+        self.open = True
         self.on_tokens(dict(TOKENS))
         return dict(TOKENS)
 
@@ -112,6 +118,8 @@ class FakeLitterLink:
             self.on_tokens(dict(TOKENS))  # a token refresh finishing inside the call
         if self.robot_error is not None:
             raise self.robot_error
+        if self.strict_session and not self.open:
+            return None  # no account, as in the adapter
         return self.robot
 
     async def refresh_pets(self) -> list[PetRead]:

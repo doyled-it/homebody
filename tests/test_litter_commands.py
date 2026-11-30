@@ -561,3 +561,28 @@ def test_sleep_mode_with_no_schedule_says_there_is_none_to_switch(tmp_path):
             assert h.link.commands == []
 
     run(go())
+
+
+def test_a_failed_re_sign_in_restarts_the_session_from_the_saved_tokens(tmp_path):
+    """The adapter closes the live session before it signs in. If the sign-in then
+    fails, the service must reopen from the saved tokens, not sit on "No
+    Litter-Robot 5" until a restart."""
+
+    async def go():
+        h = AuditHarness(tmp_path)
+        h.link.strict_session = True
+        async with h:
+            await ready(h)
+            assert h.link.calls.count("start") == 1
+            with pytest.raises(LitterError) as info:
+                await h.service.sign_in("a@b.c", "wrong", "home")
+            assert info.value.status == 401
+            await h.until(lambda: h.link.calls.count("start") == 2)
+            h.clock.t += 31
+            await h.until(lambda: h.service.snapshot()["link"]["ok"])
+            snap = h.service.snapshot()
+            assert snap["signed_in"] is True and snap["robot"] is not None
+            assert snap["link"]["error"] is None
+            assert h.store.load() == TOKENS
+
+    run(go())

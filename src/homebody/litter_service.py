@@ -197,8 +197,11 @@ class LitterService:
                 "Too many sign-in attempts. Try again in a few minutes.", 429
             )
         self._signing_in = True
+        was_open = self._signed_in and self._session
+        accepted = False
         try:
             tokens = await self._call(self._link.sign_in, email, password)
+            accepted = True
         except SignInRejected:
             self._record("sign_in", origin, None, "rejected")
             raise LitterError(SIGNIN_REFUSED, 401) from None
@@ -211,6 +214,12 @@ class LitterService:
             raise LitterError(UNREACHABLE, 502) from None
         finally:
             self._signing_in = False
+            if was_open and not accepted:
+                # The link closes a live session before it signs in, so after a
+                # failed sign-in there is none: restart it from the saved tokens.
+                self._session = False
+                self._open_at = self._clock()
+                self._wake.set()
         try:
             self._store.save(tokens)
         except Exception as error:  # noqa: BLE001
