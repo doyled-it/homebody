@@ -1,0 +1,326 @@
+"""Sign-in, sign-out and commands on the service: gates, limits, audit, secrets."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import stat
+
+import pytest
+
+from homebody.audit import AuditLog
+from homebody.litter_link import LitterError, LitterTimeout, SignInRejected
+from homebody.litter_service import COMMAND_CAP, SIGNIN_CAP
+from litter_fakes import TOKENS, robot
+from test_litter_service import Harness
+
+PASSWORD = "correct-horse"
+LEAKY = "pw-NEVER-LOG-ME-123"
+
+
+class AuditHarness(Harness):
+    def __init__(self, tmp_path, **kw):
+        super().__init__(tmp_path, **kw)
+        self.audit = AuditLog(tmp_path, self.clock)
+        self.service._audit = self.audit
+
+    def lines(self):
+        if not self.audit.path.exists():
+            return []
+        return [json.loads(x) for x in self.audit.path.read_text().splitlines()]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def ready(h):
+    await h.until(lambda: h.service.snapshot()["link"]["ok"])
+
+
+def test_command_runs_polls_early_and_audits(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            before = h.link.calls.count("refresh_robot")
+            await h.service.command("volume", 55, "home", None)
+            assert h.link.commands == [("volume", 55)]
+            assert h.link.calls.count("refresh_robot") > before
+            [line] = h.lines()
+            assert (line["kind"], line["event"], line["origin"], line["result"]) == (
+                "litter",
+                "volume",
+                "home",
+                "ok",
+            )
+            assert line["actor"] is None
+
+    run(go())
+
+
+def test_tunnel_command_records_only_the_actor_tag(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            tag = h.service.actor_tag("someone@example.invalid")
+            await h.service.command("clean", None, "tunnel", tag)
+            text = h.audit.path.read_text()
+            assert "someone" not in text and "example" not in text
+            assert h.lines()[0]["actor"] == tag and len(tag) == 4
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    ("action", "value"),
+    [("volume", True), ("volume", 101), ("clean", 1), ("nope", None), ("wait_time", 4)],
+)
+def test_invalid_command_is_400_and_never_reaches_whisker(tmp_path, action, value):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            with pytest.raises(LitterError) as info:
+                await h.service.command(action, value, "home", None)
+            assert info.value.status == 400 and h.link.commands == []
+
+    run(go())
+
+
+def test_command_refused_when_signed_out_or_offline(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        async with h:
+            with pytest.raises(LitterError) as info:
+                await h.service.command("clean", None, "home", None)
+            assert info.value.status == 409
+        h2 = AuditHarness(tmp_path)
+        h2.link.robot = robot(online=False, status="OFFLINE", status_text="Offline")
+        h2.store.save(TOKENS)
+        async with h2:
+            await h2.until(lambda: h2.service.snapshot()["robot"] is not None)
+            with pytest.raises(LitterError) as info:
+                await h2.service.command("clean", None, "home", None)
+            assert info.value.status == 409 and h2.link.commands == []
+
+    run(go())
+
+
+def test_command_cap_is_shared_by_all_origins_and_slides(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            for i in range(COMMAND_CAP):
+                origin = "home" if i % 2 else "tunnel"
+                await h.service.command("volume", i, origin, None)
+            with pytest.raises(LitterError) as info:
+                await h.service.command("volume", 1, "home", None)
+            assert info.value.status == 429
+            assert len(h.link.commands) == COMMAND_CAP
+            assert h.lines()[-1]["result"] == "limited"
+            h.clock.t += 61
+            await h.service.command("volume", 2, "home", None)
+
+    run(go())
+
+
+def test_whisker_refusal_is_502_and_audited(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            h.link.command_error = LitterError("Whisker refused that.", 502)
+            with pytest.raises(LitterError) as info:
+                await h.service.command("clean", None, "home", None)
+            assert info.value.status == 502
+            assert h.lines()[-1]["result"] == "refused"
+
+    run(go())
+
+
+def test_command_timeout_is_504_and_the_next_poll_is_pulled_forward(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            h.link.command_error = LitterTimeout()
+            before = h.link.calls.count("refresh_robot")
+            with pytest.raises(LitterTimeout) as info:
+                await h.service.command("clean", None, "home", None)
+            assert info.value.status == 504
+            assert h.lines()[-1]["result"] == "timeout"
+            await h.until(lambda: h.link.calls.count("refresh_robot") > before)
+
+    run(go())
+
+
+def test_hung_command_is_bounded_by_the_service(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            h.link.hang_on = {"command"}
+            with pytest.raises(LitterTimeout):
+                await h.service.command("clean", None, "home", None)
+
+    run(go())
+
+
+def test_command_with_lapsed_signin_clears_tokens(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            h.link.command_error = SignInRejected()
+            with pytest.raises(LitterError) as info:
+                await h.service.command("clean", None, "home", None)
+            assert info.value.status == 401
+            assert not h.store.path.exists()
+            assert h.service.snapshot()["signed_in"] is False
+
+    run(go())
+
+
+def test_sign_in_from_home_saves_tokens_0600_and_finds_the_robot(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        async with h:
+            result = await h.service.sign_in("a@example.invalid", PASSWORD, "home")
+            assert result == {"robot": True}
+            assert h.store.load() == TOKENS
+            assert stat.S_IMODE(h.store.path.stat().st_mode) == 0o600
+            snap = h.service.snapshot()
+            assert snap["signed_in"] is True and snap["robot"] is not None
+            assert h.lines()[-1]["event"] == "sign_in"
+            assert "example" not in h.audit.path.read_text()
+            await h.until(lambda: h.link.calls.count("start") == 0)
+
+    run(go())
+
+
+def test_sign_in_with_no_robot_reports_false(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        h.link.robot = None
+        async with h:
+            assert await h.service.sign_in("a@b.c", PASSWORD, "home") == {
+                "robot": False
+            }
+
+    run(go())
+
+
+def test_sign_in_and_sign_out_are_refused_from_the_tunnel(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        async with h:
+            for call in (
+                h.service.sign_in("a@b.c", PASSWORD, "tunnel"),
+                h.service.sign_out("tunnel"),
+            ):
+                with pytest.raises(LitterError) as info:
+                    await call
+                assert info.value.status == 403
+            assert "sign_in" not in h.link.calls and not h.store.path.exists()
+
+    run(go())
+
+
+def test_wrong_password_is_401_with_the_fixed_text(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        async with h:
+            with pytest.raises(LitterError) as info:
+                await h.service.sign_in("a@b.c", "wrong", "home")
+            assert info.value.status == 401
+            assert info.value.reason == "Whisker did not accept that sign-in"
+            assert not h.store.path.exists()
+            assert h.service.snapshot()["signed_in"] is False
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    ("email", "password"),
+    [
+        ("", "x"),
+        ("a@b.c", ""),
+        (None, "x"),
+        ("a@b.c", 5),
+        ("a" * 300, "x"),
+        ("a@b.c", "x" * 300),
+    ],
+)
+def test_sign_in_input_is_validated(tmp_path, email, password):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        async with h:
+            with pytest.raises(LitterError) as info:
+                await h.service.sign_in(email, password, "home")
+            assert info.value.status == 400 and "sign_in" not in h.link.calls
+
+    run(go())
+
+
+def test_sign_in_is_rate_limited(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        async with h:
+            for _ in range(SIGNIN_CAP):
+                with pytest.raises(LitterError) as info:
+                    await h.service.sign_in("a@b.c", "wrong", "home")
+                assert info.value.status == 401
+            with pytest.raises(LitterError) as info:
+                await h.service.sign_in("a@b.c", PASSWORD, "home")
+            assert info.value.status == 429
+            assert h.link.calls.count("sign_in") == SIGNIN_CAP
+            h.clock.t += 601
+            assert await h.service.sign_in("a@b.c", PASSWORD, "home") == {"robot": True}
+
+    run(go())
+
+
+def test_sign_out_deletes_tokens_and_closes_the_session(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        async with h:
+            await ready(h)
+            await h.service.sign_out("home")
+            assert not h.store.path.exists() and h.link.closed
+            snap = h.service.snapshot()
+            assert snap["signed_in"] is False and snap["robot"] is None
+            await h.service.sign_out("home")  # idempotent
+            await asyncio.sleep(0.03)
+            assert h.link.calls.count("start") == 1  # no reopen without a sign-in
+
+    run(go())
+
+
+def test_the_password_reaches_no_log_file_exception_or_token_file(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        h = AuditHarness(tmp_path, tokens=None)
+        h.link.sign_in_error = RuntimeError(f"cognito said no to {LEAKY}")
+        async with h:
+            with pytest.raises(LitterError) as info:
+                await h.service.sign_in("a@b.c", LEAKY, "home")
+            assert LEAKY not in repr(info.value) and LEAKY not in info.value.reason
+            assert info.value.__cause__ is None and info.value.__suppress_context__
+            h.link.sign_in_error = SignInRejected()
+            with pytest.raises(LitterError) as info2:
+                await h.service.sign_in("a@b.c", LEAKY, "home")
+            assert LEAKY not in repr(info2.value)
+            with pytest.raises(LitterError):
+                await h.service.sign_in("a@b.c", "x" * 400, "home")
+        assert LEAKY not in caplog.text
+        for path in tmp_path.rglob("*"):
+            if path.is_file():
+                assert LEAKY not in path.read_text(errors="ignore"), path
+        assert LEAKY not in json.dumps(h.service.snapshot())
+
+    run(go())

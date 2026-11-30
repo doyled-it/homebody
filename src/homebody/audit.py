@@ -100,27 +100,24 @@ class AuditLog:
         *,
         origin: Literal["home", "tunnel", "opener"],
         actor: str | None,
-        door: str,
+        door: str | None = None,
         result: str,
-        kind: Literal["door", "command"] = "command",
+        kind: Literal["door", "command", "litter"] = "command",
     ) -> None:
-        """Append one line. ``kind`` is ``door`` for a door change, else ``command``."""
+        """Append one line. ``kind`` is ``door`` for a door change, ``litter`` for a
+        litter box action (no door key), else ``command``."""
         try:
-            line = (
-                json.dumps(
-                    {
-                        "at": iso(self._clock()),
-                        "kind": kind,
-                        "event": _scrub(event),
-                        "origin": origin,
-                        "actor": None if actor is None else _scrub(actor),
-                        "door": _scrub(door),
-                        "result": _scrub(result),
-                    },
-                    sort_keys=True,
-                )
-                + "\n"
-            )
+            entry = {
+                "at": iso(self._clock()),
+                "kind": kind,
+                "event": _scrub(event),
+                "origin": origin,
+                "actor": None if actor is None else _scrub(actor),
+                "result": _scrub(result),
+            }
+            if kind != "litter":
+                entry["door"] = _scrub(door or "")
+            line = json.dumps(entry, sort_keys=True) + "\n"
             self._dir.mkdir(parents=True, exist_ok=True)
             try:
                 size = self.path.stat().st_size

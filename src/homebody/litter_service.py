@@ -13,8 +13,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from homebody import litter
 from homebody.litter_link import (
@@ -45,6 +46,14 @@ TICK_SECONDS = 1.0
 # The service's own cap on one link call; the adapter's own is 20 s.
 CALL_TIMEOUT = 30.0
 
+# At most 10 litter commands a minute (all origins) and 5 sign-ins in 10 minutes.
+COMMAND_CAP = 10
+COMMAND_WINDOW = 60.0
+SIGNIN_CAP = 5
+SIGNIN_WINDOW = 600.0
+MAX_CREDENTIAL = 256
+SIGNIN_REFUSED = "Whisker did not accept that sign-in"
+
 NO_ROBOT = "No Litter-Robot 5 is on the account."
 UNREACHABLE = "Whisker could not be reached."
 
@@ -56,6 +65,26 @@ async def _pause(stop: asyncio.Event, seconds: float) -> None:
         await asyncio.wait_for(stop.wait(), seconds)
     except TimeoutError:
         pass
+
+
+class _Limit:
+    """A sliding window: at most ``cap`` hits in the last ``window`` seconds."""
+
+    def __init__(self, cap: int, window: float, clock: Callable[[], float]) -> None:
+        self._cap, self._window, self._clock = cap, window, clock
+        self._hits: deque[float] = deque()
+
+    def allow(self) -> bool:
+        now = self._clock()
+        while self._hits and not 0 <= now - self._hits[0] < self._window:
+            self._hits.popleft()
+        if len(self._hits) >= self._cap:
+            return False
+        self._hits.append(now)
+        return True
+
+
+Origin = Literal["home", "tunnel"]
 
 
 class LitterService:
@@ -96,6 +125,8 @@ class LitterService:
         self._robot_due = 0.0
         self._pets_due = 0.0
         self._published: dict[str, Any] | None = None
+        self._commands = _Limit(COMMAND_CAP, COMMAND_WINDOW, clock)
+        self._signins = _Limit(SIGNIN_CAP, SIGNIN_WINDOW, clock)
         link.on_tokens = self._save_tokens
 
     # the surface the daemon and the API use
@@ -111,6 +142,125 @@ class LitterService:
             pets=self._pets,
             activities=self._activities,
         )
+
+    def actor_tag(self, email: str) -> str:
+        return self._audit.tag(email)
+
+    def _record(
+        self, event: str, origin: Origin, actor: str | None, result: str
+    ) -> None:
+        if self._audit is None:
+            return
+        try:
+            self._audit.record(
+                event, origin=origin, actor=actor, result=result, kind="litter"
+            )
+        except Exception as error:  # noqa: BLE001
+            log.warning("litter audit failed: %s", type(error).__name__)
+
+    async def sign_in(
+        self, email: object, password: object, origin: Origin
+    ) -> dict[str, Any]:
+        """Sign in once from the home network. The password lives only in this
+        call's arguments; nothing here stores, logs or echoes it."""
+        if origin != "home":
+            self._record("sign_in", origin, None, "refused_origin")
+            raise LitterError("Sign in to Whisker from the home Wi-Fi.", 403)
+        if not all(
+            isinstance(v, str) and 0 < len(v) <= MAX_CREDENTIAL
+            for v in (email, password)
+        ):
+            raise LitterError("Enter the Whisker email and password.", 400)
+        if not self._signins.allow():
+            self._record("sign_in", origin, None, "limited")
+            raise LitterError(
+                "Too many sign-in attempts. Try again in a few minutes.", 429
+            )
+        try:
+            tokens = await self._call(self._link.sign_in, email, password)
+        except SignInRejected:
+            self._record("sign_in", origin, None, "rejected")
+            raise LitterError(SIGNIN_REFUSED, 401) from None
+        except LitterError as error:
+            self._record("sign_in", origin, None, "failed")
+            raise LitterError(error.reason, error.status) from None
+        except Exception as error:  # noqa: BLE001 - never pass the library's text on
+            log.warning("litter sign-in failed: %s", type(error).__name__)
+            self._record("sign_in", origin, None, "failed")
+            raise LitterError(UNREACHABLE, 502) from None
+        try:
+            self._store.save(tokens)
+        except Exception as error:  # noqa: BLE001
+            log.warning("litter tokens could not be saved: %s", type(error).__name__)
+            await self._close_link()
+            self._record("sign_in", origin, None, "failed")
+            raise LitterError("The hub could not keep the sign-in.", 500) from None
+        now = self._clock()
+        self._signed_in = True
+        self._session = True
+        self._failures = 0
+        self._pets_due = now
+        self._robot_due = now + POLL_SECONDS
+        await self._poll(now)
+        self._publish_if_changed()
+        self._record("sign_in", origin, None, "ok")
+        return {"robot": self._robot is not None}
+
+    async def sign_out(self, origin: Origin) -> None:
+        if origin != "home":
+            self._record("sign_out", origin, None, "refused_origin")
+            raise LitterError("Sign out of Whisker from the home Wi-Fi.", 403)
+        self._store.clear()
+        self._signed_in = False
+        self._link_ok = False
+        self._error = None
+        self._robot = None
+        self._pets = []
+        self._activities = []
+        self._failures = 0
+        await self._close_link()
+        self._publish_if_changed()
+        self._record("sign_out", origin, None, "ok")
+
+    async def command(
+        self, action: object, value: object, origin: Origin, actor: str | None
+    ) -> None:
+        """Validate and run one control. Raises ``LitterError`` carrying the HTTP
+        status; success means Whisker accepted it."""
+        try:
+            value = litter.validate_command(action, value)
+        except litter.CommandInvalid as error:
+            raise LitterError(str(error), 400) from None
+        name = str(action)
+        robot = self._robot
+        if not self._signed_in:
+            raise LitterError("Sign in to Whisker first.", 409)
+        if not self._link_ok or robot is None or robot.online is False:
+            raise LitterError("The litter box is offline.", 409)
+        if not self._commands.allow():
+            self._record(name, origin, actor, "limited")
+            raise LitterError("Too many litter commands. Wait a minute.", 429)
+        try:
+            await self._call(self._link.command, name, value)
+        except SignInRejected:
+            self._record(name, origin, actor, "signed_out")
+            await self._auth_lost()
+            raise LitterError("Whisker sign-in lapsed. Sign in again.", 401) from None
+        except LitterTimeout:
+            self._record(name, origin, actor, "timeout")
+            self._robot_due = self._clock()  # let the next poll settle it
+            self._wake.set()
+            raise
+        except LitterError as error:
+            self._record(name, origin, actor, "refused")
+            raise LitterError(error.reason, error.status) from None
+        except Exception as error:  # noqa: BLE001
+            log.warning("litter command failed: %s", type(error).__name__)
+            self._record(name, origin, actor, "failed")
+            raise LitterError(UNREACHABLE, 502) from None
+        self._record(name, origin, actor, "ok")
+        await self._poll(self._clock())
+        self._publish_if_changed()
 
     # supervisor
 
