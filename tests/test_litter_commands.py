@@ -545,3 +545,19 @@ def test_a_poll_already_running_does_not_swallow_a_requested_early_poll(tmp_path
             assert h.link.calls.count("refresh_robot") == before + 1
 
     run(go())
+
+
+def test_sleep_mode_with_no_schedule_says_there_is_none_to_switch(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path)
+        h.link.robot = robot(sleep=())
+        async with h:
+            await h.until(lambda: h.service.snapshot()["robot"] is not None)
+            with pytest.raises(LitterError) as info:
+                await h.service.command("sleep_mode", True, "home", None)
+            assert info.value.status == 409
+            assert "no sleep schedule" in info.value.reason
+            assert "differs" not in info.value.reason
+            assert h.link.commands == []
+
+    run(go())

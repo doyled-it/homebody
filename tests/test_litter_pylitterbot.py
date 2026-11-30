@@ -620,16 +620,28 @@ def _days(flags):
 
 
 @pytest.mark.parametrize(
-    "flags", [[False, True, True, True, True, True, False], [], [True] * 6]
+    "flags", [[False, True, True, True, True, True, False], [True] * 6]
 )
 def test_sleep_mode_is_refused_unless_all_seven_days_share_a_flag(flags):
     """pylitterbot sets every day to the value; that would rewrite the schedule."""
     lk, acct = link()
-    acct.robots[0].sleep_schedule = _days(flags) if flags else None
+    acct.robots[0].sleep_schedule = _days(flags)
     run(lk.start(SAVED))
     with pytest.raises(LitterError) as info:
         run(lk.command("sleep_mode", True))
     assert info.value.status == 409 and "differs by day" in info.value.reason
+    assert ("set_sleep_mode", True) not in acct.robots[0].calls
+
+
+def test_sleep_mode_with_no_schedule_says_there_is_none_to_switch():
+    lk, acct = link()
+    acct.robots[0].sleep_schedule = None
+    run(lk.start(SAVED))
+    with pytest.raises(LitterError) as info:
+        run(lk.command("sleep_mode", True))
+    assert info.value.status == 409
+    assert "no sleep schedule" in info.value.reason
+    assert "differs" not in info.value.reason
     assert ("set_sleep_mode", True) not in acct.robots[0].calls
 
 

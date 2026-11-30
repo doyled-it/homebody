@@ -54,6 +54,18 @@ SLEEP_REFUSED = (
 )
 
 
+SLEEP_NO_SCHEDULE = (
+    "The robot has no sleep schedule to switch. Set one in the Whisker app."
+)
+
+
+def sleep_refusal(days: Sequence[SleepDay]) -> str | None:
+    """Why the sleep toggle is refused for this schedule, or None when allowed."""
+    if not days:
+        return SLEEP_NO_SCHEDULE
+    return None if sleep_toggle_ok(days) else SLEEP_REFUSED
+
+
 def sleep_toggle_ok(days: Sequence[SleepDay]) -> bool:
     """True when all seven days share one enabled flag.
 

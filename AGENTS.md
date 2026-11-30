@@ -327,7 +327,8 @@ window of the enabled days, or `varies`; `toggle_ok` is true only when all seven
 days share one enabled flag. The library's sleep toggle sets every day to the one
 value, so on a weekdays-only schedule off then on would enable the weekend; then
 `sleep_mode` is refused with 409 (`Sleep mode differs by day ...`, checked in the
-service and again in the adapter) and the card shows the schedule read-only.
+service and again in the adapter) and the card shows the schedule read-only. With no schedule at all the refusal says the robot has
+no sleep schedule to switch.
 `wait_minutes`, the night light brightness and mode and `volume` are null when
 their settings block is missing from the payload (an offline robot).
 
