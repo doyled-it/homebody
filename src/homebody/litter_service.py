@@ -47,8 +47,14 @@ PET_SECONDS = 900.0
 ROBOT_BACKOFF = (30.0, 60.0, 120.0, 300.0)
 # The loop looks at the clock at least this often.
 TICK_SECONDS = 1.0
-# The service's own cap on one link call; the adapter's own is 20 s.
+# The service's own cap on one link call, lock wait included; the adapter's own
+# per-call timeout is 20 s.
 CALL_TIMEOUT = 30.0
+# The API cap on one litter request. A command's own deadline (lock wait plus the
+# Whisker call) is below it, so the service records a timeout before the API
+# would cut the request off.
+API_CAP = 25.0
+COMMAND_DEADLINE = 22.0
 
 # At most 10 litter commands a minute (all origins) and 5 sign-ins in 10 minutes.
 COMMAND_CAP = 10
@@ -103,6 +109,7 @@ class LitterService:
         tick_seconds: float = TICK_SECONDS,
         pause: Pause | None = None,
         call_timeout: float = CALL_TIMEOUT,
+        command_deadline: float = COMMAND_DEADLINE,
     ) -> None:
         self._link = link
         self._store = store
@@ -112,7 +119,8 @@ class LitterService:
         self._tick = tick_seconds
         self._pause = pause or _pause
         self._call_timeout = call_timeout
-        self.timeout_seconds = 25.0
+        self._command_deadline = command_deadline
+        self.timeout_seconds = API_CAP
 
         self._lock = asyncio.Lock()  # serialises link calls; shared with nothing else
         self._wake = asyncio.Event()
@@ -250,7 +258,14 @@ class LitterService:
             self._record(name, origin, actor, "limited")
             raise LitterError("Too many litter commands. Wait a minute.", 429)
         try:
-            await self._call(self._link.command, name, value)
+            await self._call(
+                self._link.command, name, value, limit=self._command_deadline
+            )
+        except asyncio.CancelledError:
+            # The API's own cap cut the request off. Whisker may still run it, so
+            # the audit log says so.
+            self._record(name, origin, actor, "cancelled")
+            raise
         except SignInRejected:
             self._record(name, origin, actor, "signed_out")
             await self._auth_lost()
@@ -325,13 +340,20 @@ class LitterService:
 
     # link calls
 
-    async def _call(self, call: Callable[..., Awaitable[Any]], *args: Any) -> Any:
-        async with self._lock:
-            try:
-                async with asyncio.timeout(self._call_timeout):
+    async def _call(
+        self,
+        call: Callable[..., Awaitable[Any]],
+        *args: Any,
+        limit: float | None = None,
+    ) -> Any:
+        """Run one link call, serialised. ``limit`` bounds the lock wait and the
+        call together (the service's own timeout, below the API's)."""
+        try:
+            async with asyncio.timeout(limit or self._call_timeout):
+                async with self._lock:
                     return await call(*args)
-            except TimeoutError:
-                raise LitterTimeout() from None
+        except TimeoutError:
+            raise LitterTimeout() from None
 
     async def _close_link(self) -> None:
         self._session = False

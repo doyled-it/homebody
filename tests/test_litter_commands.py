@@ -11,7 +11,13 @@ import pytest
 
 from homebody.audit import AuditLog
 from homebody.litter_link import LitterError, LitterTimeout, SignInRejected
-from homebody.litter_service import COMMAND_CAP, SIGNIN_CAP
+from homebody.litter_service import (
+    API_CAP,
+    COMMAND_CAP,
+    COMMAND_DEADLINE,
+    SIGNIN_CAP,
+    LitterService,
+)
 from litter_fakes import TOKENS, robot
 from test_litter_service import Harness
 
@@ -391,5 +397,50 @@ def test_sign_out_does_not_wait_for_a_hung_call(tmp_path):
             await h.service.sign_out("home")
             assert asyncio.get_running_loop().time() - started < 1.5
             assert h.service.snapshot()["signed_in"] is False
+
+    run(go())
+
+
+def test_the_commands_own_deadline_is_below_the_api_cap():
+    assert COMMAND_DEADLINE < API_CAP == 25.0
+    assert LitterService.__init__.__kwdefaults__["command_deadline"] == COMMAND_DEADLINE
+
+
+def test_a_command_cut_off_by_the_api_cap_is_still_audited(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, call_timeout=5.0, command_deadline=5.0)
+        async with h:
+            await ready(h)
+            h.link.hang_on = {"command"}
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.1):  # what the API's cap does
+                    await h.service.command("clean", None, "tunnel", "ab12")
+            line = h.lines()[-1]
+            assert (line["event"], line["origin"], line["actor"], line["result"]) == (
+                "clean",
+                "tunnel",
+                "ab12",
+                "cancelled",
+            )
+
+    run(go())
+
+
+def test_a_command_waiting_on_a_busy_link_times_out_inside_its_own_deadline(tmp_path):
+    async def go():
+        h = AuditHarness(tmp_path, call_timeout=5.0, command_deadline=0.1)
+        async with h:
+            await ready(h)
+            h.link.release = asyncio.Event()
+            h.clock.t += 31
+            await h.until(
+                lambda: h.link.calls.count("refresh_robot") == 2
+            )  # holds the lock
+            with pytest.raises(LitterTimeout) as info:
+                await h.service.command("clean", None, "home", None)
+            assert info.value.status == 504
+            assert h.link.commands == []  # it was never sent
+            assert h.lines()[-1]["result"] == "timeout"
+            h.link.release.set()
 
     run(go())
