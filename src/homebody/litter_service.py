@@ -140,6 +140,9 @@ class LitterService:
         self._pets_due = 0.0
         self._published: dict[str, Any] | None = None
         self._signing_in = False
+        # Set when a command or sign-in asks for a poll now; a poll that was already
+        # running must not reschedule over it.
+        self._poll_requested = False
         # Bumped whenever the session changes (sign-out, a lapse, a new sign-in), so
         # a poll that started under an older session cannot write its results.
         self._gen = 0
@@ -360,6 +363,7 @@ class LitterService:
     def _poll_soon(self, now: float) -> None:
         """Make the next robot poll due now and wake the loop to run it."""
         self._robot_due = now
+        self._poll_requested = True
         self._wake.set()
 
     async def _close_link(self) -> None:
@@ -414,6 +418,7 @@ class LitterService:
         """Poll the robot (and the pets when due). Never raises. Results from a
         session that ended meanwhile (sign-out, a lapse) are discarded."""
         gen = self._gen
+        self._poll_requested = False
         try:
             robot = await self._call(self._link.refresh_robot)
             if gen != self._gen:
@@ -464,7 +469,7 @@ class LitterService:
             log.warning("litter link down: %s", error)
         self._link_ok = ok
         self._error = error
-        self._robot_due = now + schedule
+        self._robot_due = now if self._poll_requested else now + schedule
 
     async def _auth_lost(self, *, clear: bool = True) -> None:
         """Whisker rejected the tokens: forget them and wait for a sign-in."""

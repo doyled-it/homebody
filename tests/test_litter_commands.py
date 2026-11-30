@@ -524,3 +524,24 @@ def test_other_controls_still_work_with_a_weekday_only_schedule(tmp_path):
             assert h.link.commands == [("volume", 10)]
 
     run(go())
+
+
+def test_a_poll_already_running_does_not_swallow_a_requested_early_poll(tmp_path):
+    """A command that lands between a poll's robot and activity calls asks for a
+    poll now; the running poll finishing must not push that out 30 s."""
+
+    async def go():
+        h = AuditHarness(tmp_path, call_timeout=5.0)
+        async with h:
+            await ready(h)
+            h.link.release_activity = asyncio.Event()
+            h.clock.t += 31
+            await h.until(lambda: h.link.calls.count("activity") == 2)  # mid-poll
+            before = h.link.calls.count("refresh_robot")
+            h.service._poll_soon(h.clock())  # what a command does after Whisker accepts
+            h.link.release_activity.set()
+            await h.until(lambda: h.link.calls.count("refresh_robot") > before)
+            # the clock never moved: this second poll was the requested one
+            assert h.link.calls.count("refresh_robot") == before + 1
+
+    run(go())

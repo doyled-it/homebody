@@ -72,6 +72,7 @@ class FakeLitterLink:
         self.tokens_before_error = False
         self.release: asyncio.Event | None = None
         self.tokens_on_refresh = False
+        self.release_activity: asyncio.Event | None = None
         self.start_error: Exception | None = None
         self.robot_error: Exception | None = None
         self.command_error: Exception | None = None
@@ -119,6 +120,8 @@ class FakeLitterLink:
 
     async def activity(self) -> list[ActivityRead]:
         await self._gate("activity")
+        if self.release_activity is not None:
+            await self.release_activity.wait()
         return list(self.activities)
 
     async def command(self, name: str, value: object) -> None:
