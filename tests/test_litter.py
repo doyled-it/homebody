@@ -281,3 +281,36 @@ INVALID = [
 def test_command_validation_table(action, value):
     with pytest.raises(CommandInvalid):
         litter.validate_command(action, value)
+
+
+def test_sample_fixture_is_exactly_what_the_builder_produces():
+    """snaphouse byte-copies the sample, so it must not drift from the builder."""
+    doc = litter.build_snapshot(
+        now=NOW,
+        signed_in=True,
+        link_ok=True,
+        last_ok=NOW - 60,
+        error=None,
+        robot=robot(),
+        pets=[
+            pet(
+                "pet-1",
+                "Tabby",
+                [(NOW - 86400 * 2, 11.2), (NOW - 86400, 11.3), (NOW - 3000, 11.4)],
+                11.4,
+            ),
+            pet("pet-2", "Smokey", [], 13.2),
+        ],
+        activities=[
+            act("CYCLE_COMPLETED", NOW - 3000),
+            act("PET_VISIT", NOW - 3100, ["pet-1"], 11.4),
+            act("CYCLE_INTERRUPTED", NOW - 9000),
+            act("CYCLE_COMPLETED", NOW - 12000),
+            act("PET_VISIT", NOW - 20000, ["pet-2"], 13.2),
+        ],
+    )
+    path = Path("tests/fixtures/litter_status_sample.json")
+    assert path.read_text() == json.dumps(doc, indent=2) + "\n"
+    text = path.read_text()
+    for word in ("LR5-", "Test Robot", "@", "token", "serial"):
+        assert word not in text

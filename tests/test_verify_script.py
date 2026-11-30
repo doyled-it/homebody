@@ -142,3 +142,14 @@ def test_fails_when_import_fails(tmp_path):
     )
     result = _run(env)
     assert result.returncode != 0
+
+
+def test_the_import_check_covers_the_whisker_library(tmp_path):
+    env = _env(tmp_path, service_active=False, ws_ok=True)
+    seen = tmp_path / "import-arg"
+    _write_shim(
+        tmp_path / "venv" / "bin" / "python",
+        f'if [ "$1" = "-c" ]; then echo "$2" > "{seen}"; exit 0; fi\nexit 0\n',
+    )
+    assert _run(env).returncode == 0
+    assert "pylitterbot" in seen.read_text() and "homebody" in seen.read_text()

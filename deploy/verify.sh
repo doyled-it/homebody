@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # homebody verify: the health check install.sh and the snaphouse role run after
-# a sync. It exits 0 when the uv venv can import the homebody package and, when
+# a sync. It exits 0 when the uv venv can import the homebody package (and the
+# pylitterbot library the litter module uses) and, when
 # the Matter controller service is active, when the controller's WebSocket
 # answers on the loopback port (retried until HOMEBODY_VERIFY_DEADLINE, default
 # 90 seconds, because a restarted controller is slow to listen). It never commissions anything and never touches a
@@ -21,9 +22,10 @@ service="${HOMEBODY_MATTER_SERVICE:-homebody-matter}"
 url="${HOMEBODY_MATTER_URL:-ws://127.0.0.1:5580/ws}"
 py="$venv/bin/python"
 
-# 1. The venv must be able to import the package.
-if ! "$py" -c "import homebody" >/dev/null 2>&1; then
-  echo "verify: the venv cannot import homebody" >&2
+# 1. The venv must be able to import the package and the Whisker library the
+# litter module needs (a bad install of it would otherwise show only at run time).
+if ! "$py" -c "import homebody, pylitterbot" >/dev/null 2>&1; then
+  echo "verify: the venv cannot import homebody or pylitterbot" >&2
   exit 1
 fi
 

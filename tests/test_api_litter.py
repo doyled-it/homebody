@@ -242,7 +242,6 @@ def _raw(port, path, body, headers):
 def test_server_routes_litter_paths_with_their_own_timeout_and_cap(tmp_path):
     async def go():
         h = AuditHarness(tmp_path)
-        h.service.timeout_seconds = 0.3
         daemon = Daemon(h.service)
         async with h:
             await h.until(lambda: h.service.snapshot()["link"]["ok"])
@@ -253,6 +252,7 @@ def test_server_routes_litter_paths_with_their_own_timeout_and_cap(tmp_path):
                     port, COMMAND, b'{"action": "volume", "value": 10}', HOME
                 )
                 big = await _raw(port, COMMAND, b"x" * (70 * 1024), HOME)
+                h.service.timeout_seconds = 0.3  # only the slow request needs it short
                 h.link.hang_on = {"command"}
                 h.service._call_timeout = 5.0
                 slow = await _raw(

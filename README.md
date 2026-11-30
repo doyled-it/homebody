@@ -17,7 +17,11 @@ file, and the local settings API are in, and so is the garage door module (off
 unless `[garage]` is in the local config). It watches and, with guards, commands
 a Konnected blaQ board over the ESPHome native API, which production always
 encrypts with an API key. Install-day bring-up for the garage lives in the garage
-design spec (`docs/superpowers/specs/2026-11-14-garage-design.md`). The
+design spec (`docs/superpowers/specs/2026-11-14-garage-design.md`). The litter
+box module (off unless `[litter]` is in the local config) shows and controls a
+Whisker Litter-Robot 5 through Whisker's cloud; you sign in once from the house
+page and only the sign-in tokens are kept (design:
+`docs/superpowers/specs/2026-11-25-litter-robot-design.md`). The
 room-picker Climate screen comes in a later task.
 
 ## How it fits together
