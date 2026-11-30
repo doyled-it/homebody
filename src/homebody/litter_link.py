@@ -53,7 +53,8 @@ class RobotRead:
     """One poll of the Litter-Robot 5. Unknown values are None."""
 
     model: str = "Litter-Robot 5"
-    status: str | None = None  # the LitterBoxStatus value name, e.g. "READY"
+    status: str | None = None  # the LitterBoxStatus member name, e.g. "READY"
+    status_text: str | None = None  # Whisker's wording for it
     online: bool | None = None
     drawer_percent: int | None = None
     drawer_full: bool | None = None
