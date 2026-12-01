@@ -329,6 +329,9 @@ value, so on a weekdays-only schedule off then on would enable the weekend; then
 `sleep_mode` is refused with 409 (`Sleep mode differs by day ...`, checked in the
 service and again in the adapter) and the card shows the schedule read-only. With no schedule at all the refusal says the robot has
 no sleep schedule to switch.
+`robot.last_seen` is the robot's own last report (Whisker's `state.lastSeen`,
+else `state.isOnlineUpdatedAt`), null when absent; it is separate from `link.last_seen`,
+which is the last good poll.
 `wait_minutes`, the night light brightness and mode and `volume` are null when
 their settings block is missing from the payload (an offline robot).
 
