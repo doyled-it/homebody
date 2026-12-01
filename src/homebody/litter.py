@@ -159,6 +159,7 @@ def _robot(
         "drawer_full": robot.drawer_full,
         "litter_percent": robot.litter_percent,
         "cat_detected": robot.cat_detected,
+        "last_seen": None if robot.last_seen is None else iso(robot.last_seen),
         "last_clean": iso(max(cleans)) if cleans else None,
         "cycles_today": sum(1 for at in cleans if at >= midnight),
         "wait_minutes": robot.wait_minutes,

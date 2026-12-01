@@ -97,6 +97,7 @@ def test_snapshot_shape_matches_the_design():
         "drawer_full",
         "litter_percent",
         "cat_detected",
+        "last_seen",
         "last_clean",
         "cycles_today",
         "wait_minutes",
@@ -115,9 +116,14 @@ def test_snapshot_shape_matches_the_design():
         "toggle_ok": True,
     }
     assert r["last_clean"] == "2026-11-25T21:04:00Z"
+    assert r["last_seen"] == "2026-11-25T21:13:00Z"
     assert doc["cats"][0]["weight_lb"] == 11.3
     assert doc["cats"][0]["last_visit"] == "2026-11-25T21:13:10Z"
     assert doc["cats"][0]["weights"][-1] == {"at": "2026-11-25T21:13:10Z", "lb": 11.3}
+
+
+def test_robot_last_seen_is_null_when_unknown():
+    assert snap(robot=robot(last_seen=None))["robot"]["last_seen"] is None
 
 
 def test_snapshot_never_holds_serial_robot_name_or_secrets():

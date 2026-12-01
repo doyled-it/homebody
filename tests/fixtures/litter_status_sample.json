@@ -14,6 +14,7 @@
     "drawer_full": false,
     "litter_percent": 91,
     "cat_detected": false,
+    "last_seen": "2026-11-25T21:13:00Z",
     "last_clean": "2026-11-25T20:24:00Z",
     "cycles_today": 2,
     "wait_minutes": 7,

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 from typing import Any
 
 from homebody.litter_link import (
@@ -128,6 +128,19 @@ def _minutes(value: time | int | None) -> int:
     if isinstance(value, time):
         return value.hour * 60 + value.minute
     return int(value or 0)
+
+
+def _stamp_text(value: Any) -> float | None:
+    """Whisker's ISO text (a trailing Z, any fraction) as epoch seconds."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
 
 
 def _stamp(value: Any) -> float | None:
@@ -315,6 +328,13 @@ class PylitterbotLink:
             return isinstance(data.get(block), dict)
 
         cat = robot.cat_detect
+        seen = _stamp(robot.last_seen)
+        if seen is None:
+            # Whisker's robot record: state.lastSeen (what the library reads),
+            # else state.isOnlineUpdatedAt.
+            state = getattr(robot, "_state", None)
+            raw = state.get("isOnlineUpdatedAt") if isinstance(state, dict) else None
+            seen = _stamp_text(raw)
         return RobotRead(
             model=robot.model,
             status=status.name,
@@ -324,7 +344,7 @@ class PylitterbotLink:
             drawer_full=bool(robot.is_waste_drawer_full),
             litter_percent=round(robot.litter_level),
             cat_detected=bool(cat) and str(cat).lower() != "clear",
-            last_seen=_stamp(robot.last_seen),
+            last_seen=seen,
             wait_minutes=(
                 robot.clean_cycle_wait_time_minutes
                 if has("litterRobotSettings")

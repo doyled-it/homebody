@@ -503,6 +503,25 @@ def test_refresh_robot_maps_every_field():
     assert "serial" not in repr(r).lower() and "Invented" not in repr(r)
 
 
+def test_last_seen_falls_back_to_is_online_updated_at():
+    lk, acct = link()
+    run(lk.start(SAVED))
+    bot = acct.robots[0]
+    bot.last_seen = None
+    bot._state = {"isOnlineUpdatedAt": "2026-11-25T21:10:00Z"}
+    r = run(lk.refresh_robot())
+    assert r.last_seen == datetime(2026, 11, 25, 21, 10, tzinfo=UTC).timestamp()
+
+
+def test_last_seen_is_none_when_neither_stamp_exists():
+    lk, acct = link()
+    run(lk.start(SAVED))
+    bot = acct.robots[0]
+    bot.last_seen = None
+    bot._state = {}
+    assert run(lk.refresh_robot()).last_seen is None
+
+
 def test_volume_is_none_when_sound_settings_missing():
     lk, acct = link()
     acct.robots = [LitterRobot5(_data={}, sound_volume=0)]
