@@ -226,12 +226,17 @@ does not resend; written atomically, a failed write is logged and ignored) and
 HMAC tag of the caller, never an email or an address. The status `recent` list
 is the last 10 `door` entries.
 
-Origin: the hub's nginx sets `X-Snaphouse-Origin: home` for LAN requests;
-anything else (missing or forged) is treated as the tunnel. A tunnel request
-also needs the `Cf-Access-Authenticated-User-Email` header. Decision on the
-Access signature: v1 checks that header and relies on the install-day Access
-test; it does not verify the `Cf-Access-Jwt-Assertion` signature (that needs the
-team's public keys and an outbound fetch). This is a recorded, accepted gap.
+Origin: the hub's nginx sets `X-Snaphouse-Origin` to `home` for LAN requests and
+to `member` when the hub's own Access verifier accepted the request's
+`Cf-Access-Jwt-Assertion` token (signature, issuer, audience and expiry; see
+snaphouse `docs/cross-repo-features.md`, "Request origin"). Anything else (missing,
+forged or unverified) is the tunnel. A `member` command runs under the remote rules
+(remote control on, confirm step, hourly limit, note); a bare `tunnel` command is
+refused (403). The `Cf-Access-Authenticated-User-Email` header is no longer
+authorization: for a member it only becomes a four character HMAC tag when present.
+This closes the old gap where only that unverified header was checked. Enabling
+remote control, litter sign-in and sign-out, and counting a phone stay `home` only.
+Deploy order: snaphouse first or together.
 
 Link security: the board link must be encrypted. `[garage] noise_psk` is the
 ESPHome API key; without it the config is refused unless `allow_plaintext =
@@ -346,8 +351,8 @@ Endpoints (POST, loopback, `X-Snaphouse: 1`, 64 KB body cap, 25 s cap):
   `night_light_mode` (on, off, auto), `night_light_brightness` (0 to 100),
   `panel_lock` (bool), `sleep_mode` (bool, keeps the schedule), `wait_time` (3, 7,
   15, 25, 30), `volume` (0 to 100); a bool is never accepted where an int is wanted.
-  A tunnel command needs `Cf-Access-Authenticated-User-Email` (only a four
-  character HMAC tag is kept). Statuses: 400 invalid, 401 sign-in lapsed, 409
+  A remote command needs the origin `member` (see Origin above; the Access email, when
+  present, becomes a four character HMAC tag). Statuses: 400 invalid, 401 sign-in lapsed, 409
   signed out or the box is offline, 429 over 10 commands a minute (all origins),
   502 Whisker refused, 504 timed out (the control stays pending until the next poll
   settles it). Nothing is retried. A command answers once Whisker accepts it and

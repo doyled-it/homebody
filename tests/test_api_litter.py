@@ -19,6 +19,7 @@ COMMAND = "/api/homebody/litter/command"
 HOME = {"x-snaphouse": "1", "x-snaphouse-origin": "home"}
 EMAIL = "cf-access-authenticated-user-email"
 TUNNEL = {"x-snaphouse": "1", EMAIL: "person@example.invalid"}
+MEMBER = {**TUNNEL, "x-snaphouse-origin": "member"}
 
 
 class Daemon:
@@ -144,15 +145,31 @@ def test_command_without_value_passes_none():
     assert spy.calls == [("command", "clean", None, "home", None)]
 
 
-def test_tunnel_command_needs_the_access_email_and_passes_a_tag_only():
+def test_member_command_passes_the_access_email_as_a_tag_only():
     spy = Spy()
     assert call(spy, COMMAND, {"action": "clean"}, {"x-snaphouse": "1"})[0] == 403
     assert call(spy, COMMAND, {"action": "clean"}, {**TUNNEL, EMAIL: "  "})[0] == 403
     assert spy.calls == []
-    code, _ = call(spy, COMMAND, {"action": "clean"}, TUNNEL)
+    code, _ = call(spy, COMMAND, {"action": "clean"}, MEMBER)
     assert code == 200
     assert spy.calls == [("command", "clean", None, "tunnel", "ab12")]
     assert "person" not in repr(spy.calls)
+
+
+def test_a_bare_tunnel_command_is_refused_and_a_member_needs_no_email():
+    spy = Spy()
+    assert call(spy, COMMAND, {"action": "clean"}, TUNNEL)[0] == 403
+    assert spy.calls == []
+    member = {"x-snaphouse": "1", "x-snaphouse-origin": "member"}
+    assert call(spy, COMMAND, {"action": "clean"}, member)[0] == 200
+    assert spy.calls == [("command", "clean", None, "tunnel", None)]
+
+
+def test_a_member_cannot_sign_in_or_out():
+    spy = Spy()
+    assert call(spy, SIGN_IN, {"email": "a@b.c", "password": "x"}, MEMBER)[0] == 403
+    assert call(spy, SIGN_OUT, {}, MEMBER)[0] == 403
+    assert spy.calls == []
 
 
 def test_forged_origin_is_the_tunnel():
