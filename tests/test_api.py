@@ -421,6 +421,8 @@ COMMAND = "/api/homebody/garage/command"
 HOME = {"x-snaphouse": "1", "x-snaphouse-origin": "home"}
 EMAIL = "cf-access-authenticated-user-email"
 TUNNEL = {"x-snaphouse": "1", EMAIL: "person@example.invalid"}
+# A request the hub verified as a signed-in Cloudflare Access user.
+MEMBER = {**TUNNEL, "x-snaphouse-origin": "member"}
 
 
 class StubDaemon(StubSettings):
@@ -490,11 +492,15 @@ def test_garage_guard_header_is_403(tmp_path, path):
         ({"x-snaphouse-origin": "home, tunnel"}, "tunnel"),
         ({"x-snaphouse-origin": ""}, "tunnel"),
         ({"x-snaphouse-origin": "tunnel"}, "tunnel"),
+        ({"x-snaphouse-origin": "member"}, "member"),
+        ({"x-snaphouse-origin": "Member"}, "tunnel"),
+        ({"x-snaphouse-origin": "member "}, "tunnel"),
+        ({"x-snaphouse-origin": "home,member"}, "tunnel"),
         ({"cf-connecting-ip": "203.0.113.9"}, "tunnel"),
         ({"cf-connecting-ip": "203.0.113.9", "x-snaphouse-origin": "home"}, "home"),
     ],
 )
-def test_origin_home_only_when_header_is_exactly_home(headers, expected):
+def test_origin_is_home_or_member_only_when_the_header_is_exact(headers, expected):
     assert api.origin_of(headers) == expected
 
 
@@ -532,11 +538,11 @@ def test_intent_then_command_happy_path_home_and_tunnel(tmp_path):
     assert code == 200 and env.link.sent == ["open"] and "garage" in doc
 
     env2, target2, daemon2 = garage_rig(tmp_path / "t")
-    code, intent = gcall(target2, daemon2, INTENT, {"action": "open"}, TUNNEL)
+    code, intent = gcall(target2, daemon2, INTENT, {"action": "open"}, MEMBER)
     assert code == 200 and intent["confirm_required"] is True
     code, doc = gcall(
         target2, daemon2, COMMAND,
-        {"action": "open", "nonce": intent["nonce"]}, TUNNEL,
+        {"action": "open", "nonce": intent["nonce"]}, MEMBER,
     )
     assert code == 200 and env2.link.sent == ["open"]
     log = env2.audit.path.read_text()
@@ -590,7 +596,7 @@ def test_every_error_code_maps(tmp_path):
     seen: dict[int, str] = {}
 
     env, target, daemon = garage_rig(tmp_path / "403", remote=False)
-    code, doc = full(target, daemon, "open", TUNNEL)
+    code, doc = full(target, daemon, "open", MEMBER)
     seen[code] = doc["error"]
 
     env, target, daemon = garage_rig(tmp_path / "409", door="open")
@@ -682,11 +688,11 @@ def test_enabling_garage_remote_from_tunnel_is_403_but_disabling_is_allowed(tmp_
     env, target, daemon = garage_rig(tmp_path)
     on = json.dumps({"garage_remote": True}).encode()
     off = json.dumps({"garage_remote": False}).encode()
-    for headers in (GUARD, TUNNEL, {**GUARD, "x-snaphouse-origin": "Home"}):
+    for headers in (GUARD, TUNNEL, MEMBER, {**GUARD, "x-snaphouse-origin": "Home"}):
         code, _ = api.handle(daemon, "POST", PATH, headers, on, garage=target)
         assert code == 403
     assert daemon.applied == []
-    assert api.handle(daemon, "POST", PATH, TUNNEL, off, garage=target)[0] == 200
+    assert api.handle(daemon, "POST", PATH, MEMBER, off, garage=target)[0] == 200
     assert api.handle(daemon, "POST", PATH, HOME, on, garage=target)[0] == 200
     assert daemon.applied == [{"garage_remote": False}, {"garage_remote": True}]
 
@@ -789,3 +795,58 @@ def test_the_garage_paths_over_http_need_the_guard(tmp_path):
             await server.wait_closed()
 
     assert asyncio.run(scenario())[0] == 403
+
+
+# --------------------------------------------------------------------------- #
+# member: a request the hub verified as a signed-in Cloudflare Access user
+# --------------------------------------------------------------------------- #
+
+MEMBER_NO_EMAIL = {"x-snaphouse": "1", "x-snaphouse-origin": "member"}
+
+
+@pytest.mark.parametrize("path", [INTENT, COMMAND])
+def test_a_bare_tunnel_request_can_no_longer_command_the_door(tmp_path, path):
+    """The Access email header is unverified, so it no longer authorizes anything."""
+    env, target, daemon = garage_rig(tmp_path)
+    body = {"action": "close", "nonce": "x"}
+    code, doc = gcall(target, daemon, path, body, TUNNEL)
+    assert code == 403 and doc == {"error": "Sign in again to control the garage."}
+    assert env.link.sent == []
+
+
+def test_a_forged_email_header_alone_does_not_open_the_door(tmp_path):
+    env, target, daemon = garage_rig(tmp_path)
+    forged = {
+        "x-snaphouse": "1",
+        EMAIL: "someone@example.invalid",
+        "cf-connecting-ip": "203.0.113.9",
+    }
+    assert gcall(target, daemon, INTENT, {"action": "open"}, forged)[0] == 403
+    assert env.link.sent == []
+
+
+def test_a_member_needs_no_email_header_and_gets_the_remote_rules(tmp_path):
+    env, target, daemon = garage_rig(tmp_path)
+    headers = MEMBER_NO_EMAIL
+    code, intent = gcall(target, daemon, INTENT, {"action": "open"}, headers)
+    assert code == 200 and intent["confirm_required"] is True
+    body = {"action": "open", "nonce": intent["nonce"]}
+    code, _ = gcall(target, daemon, COMMAND, body, headers)
+    assert code == 200 and env.link.sent == ["open"]
+
+
+def test_a_member_is_refused_when_remote_control_is_off(tmp_path):
+    env, target, daemon = garage_rig(tmp_path, remote=False)
+    code, intent = gcall(target, daemon, INTENT, {"action": "open"}, MEMBER)
+    body = {"action": "open", "nonce": intent["nonce"]}
+    code, doc = gcall(target, daemon, COMMAND, body, MEMBER)
+    assert code == 403
+    assert env.link.sent == []
+
+
+def test_a_member_cannot_count_a_phone_even_with_a_lan_address():
+    headers = {**LAN, "x-snaphouse-origin": "member"}
+    code, doc, stub = people_call("POST", ADD, headers, {"name": "Sam"})
+    assert code == 403 and doc["reason"] == "remote"
+    assert stub.added == []
+    assert people_call("GET", DEVICE, headers)[:2] == device(False, None, "remote")

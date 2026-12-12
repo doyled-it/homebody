@@ -110,7 +110,9 @@ takes `{"id"}`; both need `X-Snaphouse: 1` and answer with the status document o
 `{"error": "..."}`. The device is found from the `X-Real-IP` header nginx sets,
 looked up in the kernel neighbour table (`ip -4 neigh show`), so adding works only
 from the home Wi-Fi: a request carrying `CF-Connecting-IP` came through the tunnel
-and gets a 403 with `reason` `remote`. Removing is allowed through the tunnel.
+and gets a 403 with `reason` `remote`, as does a signed-in `member` request (the hub
+verified the Access token, but a phone's Wi-Fi address is not known through the
+tunnel). Removing is allowed through the tunnel.
 Added people are tracked by Wi-Fi only.
 
 Settings changed this way are saved in the daemon state and win over the

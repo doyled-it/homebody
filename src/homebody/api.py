@@ -10,7 +10,8 @@ Three more endpoints let a phone on the home Wi-Fi count itself as home:
 ``GET people/this-device``, ``POST people/add`` and ``POST people/remove``. The
 device is found from the ``X-Real-IP`` header nginx sets, looked up in the
 kernel neighbour table. A request with ``CF-Connecting-IP`` came through the
-tunnel from away, so it cannot add (removing is allowed).
+tunnel from away, and a ``member`` request (the hub verified the Cloudflare Access
+token) has no usable LAN address either, so neither can add (removing is allowed).
 
 The handler is a pure function over (method, path, headers, body) so the rules
 are tested without sockets; ``start`` wraps it in a minimal asyncio HTTP server
@@ -173,10 +174,10 @@ def resolve_device(
 ) -> tuple[str | None, str | None]:
     """Find the caller's hardware address: ``(mac, reason)``.
 
-    ``reason`` is ``"remote"`` for a request through the tunnel (checked first)
-    and ``"unknown"`` when the address cannot be found.
+    ``reason`` is ``"remote"`` for a request through the tunnel or a signed-in
+    member (checked first) and ``"unknown"`` when the address cannot be found.
     """
-    if "cf-connecting-ip" in headers:
+    if "cf-connecting-ip" in headers or origin_of(headers) == "member":
         return None, "remote"
     ip = headers.get("x-real-ip")
     mac = lookup(ip) if ip else None
@@ -237,10 +238,37 @@ def _handle_people(
     return 200, document
 
 
-def origin_of(headers: Mapping[str, str]) -> Literal["home", "tunnel"]:
-    """``home`` only when the hub's nginx set ``X-Snaphouse-Origin`` to exactly
-    ``home``. Missing or anything else is the tunnel (the safe side)."""
-    return "home" if headers.get(ORIGIN_HEADER) == "home" else "tunnel"
+def origin_of(headers: Mapping[str, str]) -> Literal["home", "member", "tunnel"]:
+    """What the hub's nginx set ``X-Snaphouse-Origin`` to, if it is exactly ``home``
+    or ``member`` (a request whose Cloudflare Access token the hub verified).
+    Missing or anything else is the tunnel (the safe side)."""
+    value = headers.get(ORIGIN_HEADER)
+    if value == "home":
+        return "home"
+    return "member" if value == "member" else "tunnel"
+
+
+def _remote_actor(
+    origin: str, headers: Mapping[str, str], target: Any
+) -> tuple[bool, str | None]:
+    """The rules for a command that may come from away: ``(allowed, actor tag)``.
+
+    Only ``home`` and ``member`` pass. A ``tunnel`` request is refused whatever
+    headers it carries, since the Access email header is not verified by anything
+    here. For a member the email only labels who acted (a short tag, never the
+    address); no email means no tag.
+    """
+    if origin == "home":
+        return True, None
+    if origin != "member":
+        return False, None
+    email = headers.get(ACCESS_EMAIL_HEADER, "").strip()
+    return True, target.actor_tag(email) if email else None
+
+
+def _gate_origin(origin: str) -> Literal["home", "tunnel"]:
+    """The services keep two origins: a member acts under the remote rules."""
+    return "home" if origin == "home" else "tunnel"
 
 
 def handle(
@@ -294,12 +322,10 @@ async def handle_garage(
     if headers.get(GUARD_HEADER) != "1":
         return 403, {"error": "Missing the X-Snaphouse header."}
     origin = origin_of(headers)
-    actor = None
-    if origin == "tunnel":
-        email = headers.get(ACCESS_EMAIL_HEADER, "")
-        if not email.strip():
-            return 403, {"error": "Sign in again to control the garage."}
-        actor = target.actor_tag(email.strip())
+    allowed, actor = _remote_actor(origin, headers, target)
+    if not allowed:
+        return 403, {"error": "Sign in again to control the garage."}
+    origin = _gate_origin(origin)
     intent = path == GARAGE_INTENT
     parsed = _json_object(body, ("action",) if intent else ("action", "nonce"))
     if isinstance(parsed, tuple):
@@ -330,7 +356,8 @@ async def handle_litter(
     """The three litter endpoints. Errors carry ``LitterError.status``.
 
     Sign-in and sign-out are for the home network only. A tunnel command needs
-    the Cloudflare Access email, of which only a short tag goes on.
+    a signed-in member (the hub verified the Cloudflare Access token); the Access
+    email, when present, only becomes a short tag.
     """
     if target is None or path not in LITTER_PATHS:
         return 404, {"error": "Not found."}
@@ -341,11 +368,10 @@ async def handle_litter(
     origin = origin_of(headers)
     actor = None
     if path == LITTER_COMMAND:
-        if origin == "tunnel":
-            email = headers.get(ACCESS_EMAIL_HEADER, "")
-            if not email.strip():
-                return 403, {"error": "Sign in again to control the litter box."}
-            actor = target.actor_tag(email.strip())
+        allowed, actor = _remote_actor(origin, headers, target)
+        if not allowed:
+            return 403, {"error": "Sign in again to control the litter box."}
+        origin = _gate_origin(origin)
     elif origin != "home":
         return 403, {"error": "Do this from the home Wi-Fi."}
     if path == LITTER_SIGN_OUT and not body.strip():
