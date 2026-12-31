@@ -132,3 +132,7 @@ homebody is one repo among several (the hub is `snaphouse`). A feature usually
 spans repos, and the seams (the install interface, the status and API contracts,
 and each repo's docs) are where a change ships half-wired. The repo map and the
 definition of done are in the hub repo: `snaphouse/docs/cross-repo-features.md`.
+
+## License
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE).
